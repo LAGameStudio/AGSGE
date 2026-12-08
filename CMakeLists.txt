@@ -111,4 +111,7 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   add_test(NAME replay_determinism COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/replay_check.cmake)
+  add_test(NAME lumen_aim COMMAND ${CMAKE_COMMAND}
+           -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
+           -P ${CMAKE_SOURCE_DIR}/tests/lumen_aim.cmake)
 endif()
