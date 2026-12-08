@@ -71,6 +71,8 @@ if(GSG_BUILD_SIM)
   target_link_libraries(gsgsim PRIVATE SDL2::SDL2 ${CMAKE_DL_LIBS} Threads::Threads)
   if(WIN32)
     target_link_libraries(gsgsim PRIVATE comdlg32 shell32 ole32 uuid)
+    # Folder picker (IFileOpenDialog) needs Windows 7 API; older MinGW headers default lower.
+    target_compile_definitions(gsgsim PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
   endif()
   target_compile_definitions(gsgsim PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
   if(NOT MSVC)

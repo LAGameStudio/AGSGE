@@ -143,6 +143,11 @@ std::string explain(int code, const std::vector<std::string> &lines, const std::
     if (!missing.empty())
         return "The ARM cross compiler is not installed (missing: " + missing + ").\n\n" + toolchain_help() + log;
 #ifdef _WIN32
+    if (!started && !wsl_distro().empty() &&
+        (tail.find("DISTRO_NOT_FOUND") != std::string::npos || tail.find("no distribution") != std::string::npos))
+        return "WSL has no distro named " + wsl_distro() + ", which GSG_WSL_DISTRO asks for. List the installed "
+               "ones with:\n$ wsl -l -v\nThen set GSG_WSL_DISTRO to one of them, or clear it to use the default "
+               "distro.\n\nWSL said:\n" + tail + log;
     if (!started)
         return "WSL could not run the export script.\n\nIf WSL has no Linux distribution yet, open PowerShell as "
                "administrator and run:\n$ wsl --install -d Ubuntu\nRestart, open Ubuntu once to create a user, then "
