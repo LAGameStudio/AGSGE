@@ -58,7 +58,43 @@ for c in $CARTS; do
     cat > "$OUT/run-$name.sh" <<RUN
 #!/bin/sh
 # Launch $name with gsgrun from this folder (custom firmware: /sdcard/bin/<folder>/).
-cd "\$(dirname "\$0")" && exec ./gsgrun "\$@" ./$name.so
+cd "\$(dirname "\$0")" || exit 1
+set -- "\$@" ./$name.so
+RUN
+    cat >> "$OUT/run-$name.sh" <<'RUN'
+
+# The Go's mode 25 emits built-in spinner detents on agpio-keys REL_X.
+key_mode=/sys/devices/platform/usb_control/key_mode
+mode=${GSG_KEY_MODE:-25}
+if [ "$mode" = keep ] || [ ! -w "$key_mode" ]; then
+    exec ./gsgrun "$@"
+fi
+case "$mode" in
+    *[!0-9]*) echo "GSG_KEY_MODE must be a number or keep" >&2; exit 2 ;;
+esac
+previous_mode=$(cat "$key_mode") || exit 1
+runner=
+cleanup() {
+    status=$?
+    trap - EXIT
+    if [ -n "$runner" ]; then
+        kill -TERM "$runner" 2>/dev/null || :
+        wait "$runner" 2>/dev/null || :
+    fi
+    printf '%s\n' "$previous_mode" > "$key_mode" || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '%s\n' "$mode" > "$key_mode" || exit 1
+./gsgrun "$@" &
+runner=$!
+wait "$runner"
+status=$?
+runner=
+exit "$status"
 RUN
     chmod +x "$OUT/run-$name.sh"
     echo "built $OUT/$name.so"

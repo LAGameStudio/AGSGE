@@ -44,11 +44,12 @@ Research date: 8 December 2026.
 | Home | `agpio-keys` | `KEY_HOME` | Verified |
 | Keypad 0–9 | `agpio-keys` | `KEY_KP0`–`KEY_KP9` | Verified |
 | Keypad \* / # | `agpio-keys` | `KEY_9` / `KEY_0` (quirk) | Verified |
-| Trackball | USB "XC Track Ball", mouse-class | `REL_Z` and `REL_RX` per port notes | Verified [jtek] |
+| Trackball | USB "XC Track Ball" (ff11:fe01), mouse-class | `REL_Z`, `REL_RX` | Verified [jtek] |
+| Wireless trackball | LiteStar PC-GamePad receiver | `REL_Z`, `REL_RX` on the relative-motion interface | Verified [jtek] |
 | Volume rocker | `zadc-keys` | `KEY_VOLUMEDOWN` (114) / `KEY_VOLUMEUP` (115) | Verified |
-| Paddle | unknown | unknown | **Unconfirmed**: no public source names its device or encoding |
+| Spinner (SDK paddle) | `agpio-keys` | Signed `REL_X` detents in firmware key mode 25 | Verified on hardware |
 | Coin / credit button | unknown | unknown | **Unconfirmed** |
-| SmartGlow lights | `/sys/class/leds/key_ledN/brightness` | `key_led11` exists | Verified that sysfs nodes exist [fe]; mapping of N to control is unconfirmed |
+| SmartGlow lights | `/sys/class/leds/key_ledN/brightness` | `key_led13` controls trackball light and power | Verified on hardware. Other indices can be identified with the LED probe. |
 
 Notes that matter when writing input code:
 
@@ -56,6 +57,7 @@ Notes that matter when writing input code:
 - In game mode, firmware remaps volume keys onto other inputs, which produces phantom presses. Drop game input that arrives while a volume key is held, as [jtek] does.
 - SDL button numbering differs between firmware SDL and SDL 2.28.5 bundled by ports, so do not hard-code SDL joystick indices. gsgrun reads evdev codes for this reason.
 - A wireless gamepad pairs through a proprietary receiver as "LiteStar PC-GamePad" and emits no hotplug event [jtek].
+- On the tested firmware, setting `key_led13` to zero disconnects the internal USB trackball. Nonzero brightness restores USB enumeration.
 
 ## Software and storage
 
@@ -71,11 +73,11 @@ Notes that matter when writing input code:
 
 ## What reviews add
 
-Reviewers ran Genesis, SNES, Lynx and Neo Geo Pocket Color ROMs from microSD, while PlayStation, N64, PSP and Dreamcast failed or crawled [toms], [nbc], [lon]. Paddle resists rotation instead of spinning freely [lon], which suggests a potentiometer with limited travel; AGSGE therefore models paddle as an absolute position, though hardware behaviour is unconfirmed.
+Reviewers ran Genesis, SNES, Lynx and Neo Geo Pocket Color ROMs from microSD, while PlayStation, N64, PSP and Dreamcast failed or crawled [toms], [nbc], [lon].
 
 ## Gaps and how to close them
 
-1. **Paddle and coin**: run `gsgrun --probe` on a device with custom firmware, turn paddle end to end and press coin; report device name, event type and code range.
+1. **Coin**: run the generated cart launcher with `--probe` and report the device name and key code, if a Coin control is available.
 2. **SmartGlow mapping**: `gsgrun --probe` lights each `/sys/class/leds` entry in turn; note which control glows and fill in `tools/gsg-leds.txt`.
 3. **SoC and RAM**: `cat /proc/cpuinfo` and `free -m` over SSH would settle them.
 4. AtariAge forum threads on custom firmware likely hold more detail, but their bot protection blocked automated reading during research; read [main CFW thread][aa] by hand.

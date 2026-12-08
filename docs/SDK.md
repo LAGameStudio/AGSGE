@@ -47,7 +47,7 @@ If a hot reload changes `state_size`, gsgsim logs a warning and restarts the car
 
 Buttons: `GSG_BTN_UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `SELECT`, `START`, `HOME`, `COIN`.
 
-gsgrun reserves a one-second hold on Home for exit; a tap still reaches the cart. Paddle and Coin have not been confirmed on hardware (see [HARDWARE.md](HARDWARE.md)), so give players another way to do whatever those controls do. Lumen, for example, lets D-pad and shoulders turn its shield.
+gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in spinner moves the paddle position by relative detents. gsgrun clamps that position to the paddle range and responds immediately when the spinner reverses at either limit. Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
 
 ## Video
 

@@ -179,7 +179,7 @@ GameStation Go stands apart because of its controls. Games that use them well fe
 | D-pad, ABXY, shoulders | `in->held`, `in->pressed`, `in->released` with `GSG_BTN_*` | Use `pressed` for single actions such as fire or jump, and `held` for movement. |
 | SmartGlow lights | `host->led_set(GSG_LED_KEYPAD, 255)` | Light only controls a screen uses. Dim everything else, so players see at a glance what to touch. |
 
-Paddle and Coin have not been confirmed on hardware yet, so always offer a second way to do whatever they do. Lumen, for example, also turns its shield with D-pad and shoulders.
+The built-in spinner on GameStation Go updates the paddle position. Lumen also turns its shield with the D-pad and shoulders. Coin support is still unconfirmed.
 
 Screen and performance budget:
 
@@ -244,8 +244,8 @@ Version 0.1.0.
 | Linux build and tests | Passing |
 | Windows build (MinGW-w64) | Compiles cleanly; needs a first run on real Windows |
 | Visual Studio and Clang builds | Expected to work, not yet tried |
-| Device binaries | Build and run under emulated ARM with device-era glibc; not yet run on hardware |
-| Paddle, Coin, light mapping on hardware | Unconfirmed; `gsgrun --probe` gathers what is needed |
+| Device binaries | Lumen runs on GameStation Go with community firmware |
+| Device controls | Built-in trackball, spinner and D-pad supported. Coin and remaining light mappings can be probed with the cart launcher's `--probe` option. |
 
 Reports from real hardware are the most valuable contribution right now. Please open an issue with `gsgrun --probe` output.
 
