@@ -55,22 +55,8 @@ if(GSG_BUILD_SIM OR GSG_BUILD_RUNNER)
   endif()
 endif()
 
-# ---- SDK (header-only) ----------------------------------------------------
-add_library(gsg_sdk INTERFACE)
-target_include_directories(gsg_sdk INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-
-# gsg_add_cart(<name> <sources...>) builds a loadable cart: <name>.so / <name>.dll
-function(gsg_add_cart name)
-  add_library(${name} MODULE ${ARGN})
-  target_link_libraries(${name} PRIVATE gsg_sdk)
-  set_target_properties(${name} PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
-  if(NOT MSVC)
-    target_compile_options(${name} PRIVATE -Wall -Wextra)
-    if(NOT WIN32)
-      target_link_libraries(${name} PRIVATE m)
-    endif()
-  endif()
-endfunction()
+# ---- SDK (header-only) and gsg_add_cart() ------------------------------
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AGSGECart.cmake)
 
 set(GSG_COMMON_SRC src/common/platform.cpp)
 
