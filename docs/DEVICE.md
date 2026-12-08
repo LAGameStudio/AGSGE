@@ -11,11 +11,13 @@ Custom firmware is a community project. Patching firmware carries a risk of bric
 
 ## Build
 
+From gsgsim, right-click and choose **Export for Go**: it builds whatever cart is loaded into `gsg-data/go/<cart>/` (through WSL2 on Windows). From a terminal:
+
 ```
 tools/build-device.sh out examples/lumen/lumen.c
 ```
 
-First run downloads two things into `.gsg-cache/`, each checked against a SHA-256 hash:
+First run downloads two things into `.gsg-cache/` (or `$GSG_CACHE`; gsgsim's export uses `~/.cache/agsge-device`), each checked against a SHA-256 hash:
 
 - Ubuntu 16.04 cross packages for glibc 2.23 and Linux 4.4 headers, from archive.ubuntu.com
 - SDL 2.30.9 headers, from libsdl.org's GitHub releases

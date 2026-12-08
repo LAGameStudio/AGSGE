@@ -130,6 +130,28 @@ Outside it, compile any C or C++ file into a shared library with `include/` on t
 
 For device builds, `tools/build-device.sh OUT mygame.c` produces an ARM `.so`. Write device carts in C: firmware ships an old C++ runtime of unknown version, so C++ carts would need libstdc++ linked statically and tested on hardware.
 
+A cart split over several files builds as one device cart with `--cart`:
+
+```
+tools/build-device.sh --cart mygame -I src/vendor -D MYGAME_DEVICE=1 out src/main.c src/level.c src/sound.c
+```
+
+### Source maps
+
+gsgsim's **Export for Go** rebuilds whatever cart is loaded, so it needs to know which source produced a `.so` or `.dll`. `gsg_add_cart()` writes that down at build time in `<cart>.gsgsrc`, beside the cart:
+
+```
+sdk     /home/me/AGSGE
+source  /home/me/mygame/src/main.c
+source  /home/me/mygame/src/level.c
+include /home/me/mygame/src/vendor
+define  MYGAME_DEVICE=1
+```
+
+One entry per line; `#` starts a comment, and relative paths are relative to the `.gsgsrc` file. `source` lists files passed to `gsg_add_cart()`; `include` and `define` come from the target's include directories and compile definitions. Sources added later with `target_sources()` are not recorded, so pass every source to `gsg_add_cart()`.
+
+Carts built another way can carry a hand-written `.gsgsrc`. Lacking one, gsgsim tries `<cart>.c` beside the cart, in `src/`, or in `examples/<cart>/`, then asks for the main `.c` file and saves your answer as `<cart>.gsgsrc` beside the cart, or in `gsg-data/go/` when the cart's folder is read-only.
+
 ## Automation
 
 gsgsim runs without a window for continuous integration:

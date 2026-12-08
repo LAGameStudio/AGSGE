@@ -67,7 +67,37 @@ build\bin\Release\gsgsim.exe build\bin\Release\lumen.dll   # Visual Studio
 build\bin\gsgsim.exe build\bin\lumen.dll   # MinGW
 ```
 
-Drag another cart or a `.gsgrec` recording onto the window to load it. `gsgsim --keys` prints every binding.
+Started without a cart, gsgsim opens Lumen. Drag another cart or a `.gsgrec` recording onto the window to load it. `gsgsim --keys` prints every binding.
+
+### Simulator menu
+
+Right-click anywhere in gsgsim (or press the Menu key) for its menu:
+
+![gsgsim right-click menu](docs/img/gsgsim-menu.png)
+
+| Item | Action |
+|---|---|
+| Load from... | Pick a cart (`.so`/`.dll`) or `.gsgrec` recording in a file dialog. Linux uses zenity or kdialog when installed and otherwise asks for a typed path. |
+| Diagnostic Cart | Switch to Input Lab, the controller diagnostic. |
+| Lumen | Switch to Lumen, the demo game. |
+| Export for Go | Rebuild the loaded cart from its C source as a device cart for community firmware, in `gsg-data/go/<cart>/`. |
+| Open export folder | Show that folder after a successful export. |
+| Reset | Same as F10. |
+
+A dot marks the cart now running. While mouse capture drives the trackball, right-click is still B; press Esc to release the mouse first.
+
+#### Export for Go
+
+Export runs `tools/build-device.sh` in the background while the cart keeps running, then leaves `gsgrun`, `<cart>.so`, `run-<cart>.sh` and `gsg-leds.txt` in `gsg-data/go/<cart>/`, ready to copy to `/sdcard/bin/<cart>/`.
+
+- **Windows** builds inside WSL2. One-time setup: `wsl --install -d Ubuntu` in an administrator PowerShell, then inside Ubuntu `sudo apt install gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf curl`.
+- **Linux** needs `gcc-arm-linux-gnueabihf`, `binutils-arm-linux-gnueabihf` and `curl`.
+
+First export downloads a glibc 2.23 sysroot and SDL headers into `~/.cache/agsge-device` (inside WSL on Windows). gsgsim explains any missing piece in a dialog and writes a full log to `gsg-data/go/<cart>.export.log`; `gsg-data/go/<cart>.export.sh` repeats the build by hand.
+
+Export finds a cart's source through its source map, `<cart>.gsgsrc`, which `gsg_add_cart()` writes beside every cart it builds ([docs/SDK.md](docs/SDK.md#source-maps)). Without one, gsgsim looks for `<cart>.c` near the cart and under `examples/`, and failing that asks you to pick the main `.c` file once. Export needs AGSGE's `tools/` and `include/` folders beside gsgsim or above it; otherwise set `AGSGE_DIR` to your AGSGE folder.
+
+Same export from a terminal: `gsgsim --export-go build/bin/mygame.so`. `--export-plan` lists the sources it would build without building.
 
 ## Controls
 
@@ -211,7 +241,7 @@ Screen and performance budget:
 
 ### 8. Put it on hardware
 
-When your game plays well in gsgsim, build it for the device from AGSGE's folder:
+When your game plays well in gsgsim, right-click and choose **Export for Go** ([Simulator menu](#export-for-go)), or build it from AGSGE's folder:
 
 ```sh
 tools/build-device.sh out ../mygame/src/mygame.c
@@ -259,14 +289,14 @@ Reports from real hardware are the most valuable contribution right now. Please 
 
 ```
 include/gsg/      gsg.h (cart interface), gfx.h (drawing), font8x8.inc
-src/sim/          gsgsim: cart and libretro machines, device skin, debugger
+src/sim/          gsgsim: cart and libretro machines, device skin, debugger, menu, Export for Go
 src/device/       gsgrun for ARMv7 Linux
 src/common/       shared platform helpers
 examples/         hello (feature tour), lumen (demo game), inputlab (controller diagnostic)
 templates/        starter project for your own game
 tests/            libretro test core, replay determinism, Lumen aim and Input Lab checks
 tools/            build-device.sh, make-sysroot.sh, gsg-leds.txt
-cmake/            AGSGECart.cmake (gsg_add_cart), MinGW-w64 cross toolchain
+cmake/            AGSGECart.cmake (gsg_add_cart, source maps), MinGW-w64 cross toolchain
 docs/             HARDWARE.md, SDK.md, DEVICE.md, INPUTLAB.md, INPUTLAB-CHECKLIST.md
 ```
 

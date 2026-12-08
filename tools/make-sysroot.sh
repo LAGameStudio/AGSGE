@@ -7,10 +7,11 @@
 # (glibc 2.23, kernel headers 4.4) are older than firmware, which is what we
 # want: anything linked against them runs there.
 #
-# Needs: curl, sha256sum, ar, tar, xz/gzip. Downloads ~6 MB from archive.ubuntu.com.
+# Needs: curl, sha256sum, ar (or arm-linux-gnueabihf-ar), tar, xz/gzip. Downloads ~6 MB from archive.ubuntu.com.
 set -eu
 DEST=${1:-sysroot-gsg}
 BASE=http://archive.ubuntu.com/ubuntu/pool/main/c/cross-toolchain-base
+AR=${AR:-$(command -v ar || command -v arm-linux-gnueabihf-ar || echo ar)}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -19,7 +20,7 @@ fetch() { # file sha256
     curl -fsSL -o "$TMP/$1" "$BASE/$1"
     echo "$2  $TMP/$1" | sha256sum -c - >/dev/null
     mkdir -p "$TMP/x"
-    (cd "$TMP/x" && ar x "../$1" && tar -xf data.tar.* && rm -f data.tar.* control.tar.* debian-binary)
+    (cd "$TMP/x" && "$AR" x "../$1" && tar -xf data.tar.* && rm -f data.tar.* control.tar.* debian-binary)
 }
 fetch libc6-armhf-cross_2.23-0ubuntu3cross1_all.deb 2f5d378181bc28257cfec3754e32710cbfe084927e8b384bbdcaf3cc61ffc4e4
 fetch libc6-dev-armhf-cross_2.23-0ubuntu3cross1_all.deb df0d383627fd547f6e5ecf0cb5de01436c81d5f5f58af7a912c55d446e475eaf
