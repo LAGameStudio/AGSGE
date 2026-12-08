@@ -13,7 +13,7 @@ AGSGE is a simulator, debugger and homebrew SDK for Atari GameStation Go. It run
 - [Quick start](#quick-start)
 - [Controls](#controls)
 - [Debugger](#debugger)
-- [Write your first cart](#write-your-first-cart)
+- [Make your first GameStation Go game](#make-your-first-gamestation-go-game)
 - [Run on a real GameStation Go](#run-on-a-real-gamestation-go)
 - [Run Atari ROMs through libretro cores](#run-atari-roms-through-libretro-cores)
 - [Project status](#project-status)
@@ -112,41 +112,109 @@ A recording stores one snapshot plus each frame's input. Carts keep all mutable 
 
 Carts are ordinary shared libraries, which means Visual Studio, gdb or lldb can attach to gsgsim and stop at breakpoints in cart source.
 
-## Write your first cart
+## Make your first GameStation Go game
 
-```c
-#include <gsg/gfx.h>
+This section takes you from an empty folder to a game running in gsgsim, then explains how to design for GameStation Go's controls and how to debug with AGSGE's tools.
 
-typedef struct { int32_t x; } state;
+### 1. Set up tools
 
-static void init(const gsg_host *h, void *mem)
-{
-    ((state *)mem)->x = 100;
-    h->led_set(GSG_LED_DPAD, 255);
-}
+| Platform | Install |
+|---|---|
+| Windows | [Visual Studio 2022](https://visualstudio.microsoft.com/) with "Desktop development with C++" (includes CMake), or [MSYS2](https://www.msys2.org/) with `mingw-w64-x86_64-gcc` and `mingw-w64-x86_64-cmake` |
+| Debian / Ubuntu | `sudo apt install build-essential cmake libsdl2-dev` |
+| Fedora | `sudo dnf install gcc gcc-c++ cmake SDL2-devel` |
 
-static void frame(const gsg_host *h, void *mem, const gsg_input *in)
-{
-    state *s = mem;
-    gsgfx g = gsgfx_from_host(h);
-    if (in->held & GSG_BTN_RIGHT) s->x += 4;
-    s->x += in->trackball_dx;
-    gsgfx_clear(&g, gsg_rgb(10, 10, 30));
-    gsgfx_glow(&g, s->x, 300, 40, gsg_rgb(60, 160, 255));
-}
+Then build AGSGE once, as shown in [Quick start](#quick-start), so you have `gsgsim`.
 
-static const gsg_cart cart = { GSG_API_VERSION, "Mine", "me", sizeof(state), init, NULL, frame, NULL };
-GSG_EXPORT const gsg_cart *gsg_cart_entry(void) { return &cart; }
-```
+### 2. Start from the template
 
-Add `gsg_add_cart(mine mine.c)` to `CMakeLists.txt`, build, then run `gsgsim mine.so`. Start from `examples/hello/hello.c` for a template with audio, lights and watches. [docs/SDK.md](docs/SDK.md) covers lifecycle, input fields, audio, lights, debug hooks and rules for deterministic replay.
-
-Scripted runs without a window suit continuous integration:
+`templates/starter/` is a complete standalone project: one CMake file and one C file. Copy it anywhere and point it at AGSGE:
 
 ```sh
-gsgsim --headless 600 --input 60:start --input 120:a+left --input 200:paddle=9000 \
-       --record run.gsgrec --screenshot end.bmp mine.so
+cp -r AGSGE/templates/starter mygame
+cd mygame
+cmake -S . -B build -DAGSGE_DIR=../AGSGE
+cmake --build build
+../AGSGE/build/bin/gsgsim build/mygame.so
 ```
+
+On Windows, the cart is `build\mygame.dll` (Visual Studio puts it in `build\Debug\` or `build\Release\`). Use arrow keys or middle-click the trackball and move the mouse to collect dots.
+
+### 3. Work in a fast loop
+
+Leave gsgsim running. Edit `src/mygame.c`, then rebuild in a second terminal or from your IDE:
+
+```sh
+cmake --build build
+```
+
+gsgsim notices the new library within half a second, swaps the code in and keeps your game state: you keep your score and position while gameplay code changes underneath. If you change the size of your state struct, gsgsim restarts the cart from `init` and logs a warning.
+
+### 4. Understand a cart in one minute
+
+A cart is a shared library that hands gsgsim four functions:
+
+| Function | Called | Your job |
+|---|---|---|
+| `init` | once | set up starting state, turn on lights, register watches |
+| `frame` | 60 times per second | read input, update state, draw the whole screen, push audio |
+| `reload` | after hot reload | register watches again |
+| `shutdown` | before unload | optional cleanup |
+
+Host allocates your state struct and zero-fills it, and it owns that memory. Three rules keep rewind, replay and hot reload working:
+
+1. Put every changing value inside your state struct: no globals, no `static` locals.
+2. Store indices, never pointers, inside state.
+3. Use `in->frame` as your clock and a generator stored in state for randomness; never call `time()` or `rand()`.
+
+### 5. Design for GameStation Go's controls
+
+GameStation Go stands apart because of its controls. Games that use them well feel native; games that ignore them feel like ports.
+
+| Control | Read it from | Design advice |
+|---|---|---|
+| Paddle | `in->paddle` (−32768 to 32767), `in->paddle_delta` | It is an absolute position, like a volume knob with stops. Map it directly to an angle or a horizontal position, not to speed. |
+| Trackball | `in->trackball_dx`, `in->trackball_dy` | Counts since last frame. Add them to a cursor or aim point; multiply by a sensitivity setting your player can adjust. |
+| Keypad | `in->keys_pressed & GSG_KEY(n)`, `GSG_KEY_STAR`, `GSG_KEY_POUND` | Twelve direct-access keys. Use them for menus, weapon slots, or a 3×3 map of screen regions as Lumen does. |
+| D-pad, ABXY, shoulders | `in->held`, `in->pressed`, `in->released` with `GSG_BTN_*` | Use `pressed` for single actions such as fire or jump, and `held` for movement. |
+| SmartGlow lights | `host->led_set(GSG_LED_KEYPAD, 255)` | Light only controls a screen uses. Dim everything else, so players see at a glance what to touch. |
+
+Paddle and Coin have not been confirmed on hardware yet, so always offer a second way to do whatever they do. Lumen, for example, also turns its shield with D-pad and shoulders.
+
+Screen and performance budget:
+
+- Screen is 1024×600 RGB565. Keep text at scale 2 or larger (16 pixels tall) for a 7-inch panel, and keep important HUD elements 16 pixels from each edge.
+- Device CPU is a low-power ARM core. A full-screen clear plus a few hundred sprites or glows fits easily; effects that touch every pixel every frame may not.
+- Audio is 48 kHz stereo; push 800 sample frames per `frame()` call.
+
+### 6. Debug your game
+
+| Problem | Tool |
+|---|---|
+| "What is this value right now?" | Register it with `GSG_WATCH(host, game, field, GSG_WATCH_I32)` and press F1. |
+| "Something went wrong a moment ago." | Hold Backspace to rewind, then step forward with F3 one frame at a time. |
+| "It only happens sometimes." | Press F7 to record while you play, and F7 again after the bug. F8 replays that exact session any number of times. |
+| "Stop when this condition hits." | Call `host->breakpoint("reason")` in code; gsgsim pauses after that frame. |
+| "I need a real debugger." | Attach Visual Studio, gdb or lldb to gsgsim and set breakpoints in your cart source. |
+| "Did my change break something?" | Run gsgsim with `--headless` and scripted `--input`, then compare screenshots or printed watches in CI. See [docs/SDK.md](docs/SDK.md#automation). |
+
+### 7. Learn from the examples
+
+- `templates/starter/`: smallest complete game, about 100 lines
+- `examples/hello/hello.c`: input, audio, lights and watches in one screen
+- `examples/lumen/lumen.c`: full game with paddle, trackball, keypad, particles, synthesized sound, waves and a control-test overlay (press Select)
+
+[docs/SDK.md](docs/SDK.md) documents every field and function.
+
+### 8. Put it on hardware
+
+When your game plays well in gsgsim, build it for the device from AGSGE's folder:
+
+```sh
+tools/build-device.sh out ../mygame/src/mygame.c
+```
+
+Next section explains deployment.
 
 ## Run on a real GameStation Go
 
@@ -188,10 +256,11 @@ include/gsg/      gsg.h (cart interface), gfx.h (drawing), font8x8.inc
 src/sim/          gsgsim: cart and libretro machines, device skin, debugger
 src/device/       gsgrun for ARMv7 Linux
 src/common/       shared platform helpers
-examples/         hello (template), lumen (demo game)
+examples/         hello (feature tour), lumen (demo game)
+templates/        starter project for your own game
 tests/            libretro test core, replay determinism check
 tools/            build-device.sh, make-sysroot.sh, gsg-leds.txt
-cmake/            MinGW-w64 cross toolchain
+cmake/            AGSGECart.cmake (gsg_add_cart), MinGW-w64 cross toolchain
 docs/             HARDWARE.md, SDK.md, DEVICE.md
 ```
 
