@@ -1,0 +1,128 @@
+cmake_minimum_required(VERSION 3.16)
+project(agsge VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 99)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+option(GSG_BUILD_SIM      "Build gsgsim desktop simulator"                 ON)
+option(GSG_BUILD_RUNNER   "Build gsgrun on-device runner (Linux only)"     ${UNIX})
+option(GSG_BUILD_EXAMPLES "Build example carts"                            ON)
+if(WIN32)
+  set(_fetch_default ON)
+else()
+  set(_fetch_default OFF)
+endif()
+option(GSG_FETCH_SDL "Download and build SDL2 instead of using an installed copy" ${_fetch_default})
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# ---- SDL2 -----------------------------------------------------------------
+if(GSG_BUILD_SIM OR GSG_BUILD_RUNNER)
+  if(NOT GSG_FETCH_SDL)
+    find_package(SDL2 CONFIG QUIET)
+    if(NOT SDL2_FOUND)
+      find_package(PkgConfig QUIET)
+      if(PkgConfig_FOUND)
+        pkg_check_modules(SDL2PC IMPORTED_TARGET sdl2)
+        if(SDL2PC_FOUND)
+          add_library(SDL2::SDL2 ALIAS PkgConfig::SDL2PC)
+          set(SDL2_FOUND TRUE)
+        endif()
+      endif()
+    endif()
+    if(NOT SDL2_FOUND)
+      message(STATUS "SDL2 not found; falling back to download (GSG_FETCH_SDL)")
+      set(GSG_FETCH_SDL ON)
+    endif()
+  endif()
+  if(GSG_FETCH_SDL)
+    include(FetchContent)
+    set(SDL_SHARED ON CACHE BOOL "" FORCE)
+    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+    set(SDL_TEST OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(SDL2
+      URL https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
+      URL_HASH SHA256=24b574f71c87a763f50704bbb630cbe38298d544a1f890f099a4696b1d6beba4)
+    FetchContent_MakeAvailable(SDL2)
+  endif()
+  if(NOT TARGET SDL2::SDL2 AND TARGET SDL2)
+    add_library(SDL2::SDL2 ALIAS SDL2)
+  endif()
+endif()
+
+# ---- SDK (header-only) ----------------------------------------------------
+add_library(gsg_sdk INTERFACE)
+target_include_directories(gsg_sdk INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+# gsg_add_cart(<name> <sources...>) builds a loadable cart: <name>.so / <name>.dll
+function(gsg_add_cart name)
+  add_library(${name} MODULE ${ARGN})
+  target_link_libraries(${name} PRIVATE gsg_sdk)
+  set_target_properties(${name} PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+  if(NOT MSVC)
+    target_compile_options(${name} PRIVATE -Wall -Wextra)
+    if(NOT WIN32)
+      target_link_libraries(${name} PRIVATE m)
+    endif()
+  endif()
+endfunction()
+
+set(GSG_COMMON_SRC src/common/platform.cpp)
+
+# ---- gsgsim ---------------------------------------------------------------
+if(GSG_BUILD_SIM)
+  add_executable(gsgsim
+    src/sim/main.cpp src/sim/cart_machine.cpp src/sim/retro_machine.cpp
+    src/sim/draw.cpp src/sim/skin.cpp ${GSG_COMMON_SRC})
+  target_include_directories(gsgsim PRIVATE include third_party/libretro)
+  target_link_libraries(gsgsim PRIVATE SDL2::SDL2 ${CMAKE_DL_LIBS})
+  target_compile_definitions(gsgsim PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+  if(NOT MSVC)
+    target_compile_options(gsgsim PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  endif()
+  if(WIN32 AND GSG_FETCH_SDL)
+    add_custom_command(TARGET gsgsim POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:gsgsim>)
+  endif()
+  install(TARGETS gsgsim RUNTIME DESTINATION bin)
+endif()
+
+# ---- gsgrun (device) ------------------------------------------------------
+if(GSG_BUILD_RUNNER AND UNIX AND NOT APPLE)
+  add_executable(gsgrun src/device/gsgrun.c)
+  target_include_directories(gsgrun PRIVATE include)
+  target_link_libraries(gsgrun PRIVATE SDL2::SDL2 ${CMAKE_DL_LIBS})
+  target_compile_definitions(gsgrun PRIVATE SDL_MAIN_HANDLED _GNU_SOURCE)
+  target_compile_options(gsgrun PRIVATE -Wall -Wextra)
+  install(TARGETS gsgrun RUNTIME DESTINATION bin)
+endif()
+
+# ---- examples -------------------------------------------------------------
+if(GSG_BUILD_EXAMPLES)
+  gsg_add_cart(hello examples/hello/hello.c)
+  gsg_add_cart(lumen examples/lumen/lumen.c)
+  install(TARGETS hello lumen LIBRARY DESTINATION carts)
+endif()
+
+# ---- tests ----------------------------------------------------------------
+option(GSG_BUILD_TESTS "Build libretro test core and ctest checks" ON)
+if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
+  enable_testing()
+  add_library(gsg_test_libretro MODULE tests/retro_test_core.c)
+  target_include_directories(gsg_test_libretro PRIVATE third_party/libretro)
+  set_target_properties(gsg_test_libretro PROPERTIES PREFIX "")
+  set(_t ${CMAKE_BINARY_DIR}/test-out)
+  add_test(NAME cart_hello COMMAND gsgsim --headless 120 --data ${_t}/data --input 10:a+right
+           --screenshot ${_t}/hello.bmp $<TARGET_FILE:hello>)
+  add_test(NAME libretro_core COMMAND gsgsim --headless 120 --data ${_t}/data --opt testcore_color=red
+           --input 20:b+left --input 30:paddle=12000 --input 40:ball=30,20 --input 50:key=7
+           --screenshot ${_t}/retro.bmp --core $<TARGET_FILE:gsg_test_libretro> ${CMAKE_SOURCE_DIR}/CMakeLists.txt)
+  add_test(NAME replay_determinism COMMAND ${CMAKE_COMMAND}
+           -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
+           -P ${CMAKE_SOURCE_DIR}/tests/replay_check.cmake)
+endif()

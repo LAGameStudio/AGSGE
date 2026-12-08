@@ -1,0 +1,529 @@
+/* gsgrun - runs a gsg cart on GameStation Go hardware (ARMv7 Linux, community
+ * custom firmware). Video and audio go through firmware SDL2 (KMSDRM);
+ * controls are read straight from evdev, because SDL on this firmware does not
+ * surface keypad, trackball or volume keys reliably (see docs/HARDWARE.md).
+ *
+ * Written in C99 with no C++ runtime, so one binary links against an old glibc
+ * sysroot (tools/make-sysroot.sh) and starts on device firmware.
+ *
+ * Also runs on desktop Linux for testing: evdev devices named like the
+ * device's are used, and keyboard input falls back to SDL.
+ */
+#include <SDL.h>
+
+#include <ctype.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "gsg/gsg.h"
+
+#define BITS_PER_LONG (sizeof(long) * 8)
+#define NBITS(x) ((((x)-1) / BITS_PER_LONG) + 1)
+static bool test_bit(int bit, const unsigned long *arr) { return (arr[bit / BITS_PER_LONG] >> (bit % BITS_PER_LONG)) & 1; }
+
+static uint64_t g_frame;
+
+/* ---- raw input + edge builder ------------------------------------------- */
+typedef struct {
+    uint32_t held;
+    uint16_t keys;
+    int32_t dx, dy, paddle;
+} raw_input;
+
+typedef struct {
+    uint32_t held;
+    uint16_t keys;
+    int32_t paddle;
+} prev_input;
+
+static int16_t clamp16(int32_t v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+
+static gsg_input build_input(const raw_input *r, prev_input *p, uint64_t frame)
+{
+    gsg_input in;
+    memset(&in, 0, sizeof in);
+    in.frame = frame;
+    in.held = r->held;
+    in.pressed = r->held & ~p->held;
+    in.released = ~r->held & p->held;
+    in.keys_held = r->keys;
+    in.keys_pressed = (uint16_t)(r->keys & ~p->keys);
+    in.keys_released = (uint16_t)(~r->keys & p->keys);
+    in.trackball_dx = clamp16(r->dx);
+    in.trackball_dy = clamp16(r->dy);
+    in.paddle = clamp16(r->paddle);
+    in.paddle_delta = clamp16(in.paddle - p->paddle);
+    p->held = r->held;
+    p->keys = r->keys;
+    p->paddle = in.paddle;
+    return in;
+}
+
+/* ---- evdev code tables (verified by community button walk) --------------- */
+static uint32_t button_for_code(int code)
+{
+    static int coin = -2;
+    if (coin == -2) coin = getenv("GSG_COIN_CODE") ? atoi(getenv("GSG_COIN_CODE")) : -1;
+    switch (code) {
+    case KEY_UP: return GSG_BTN_UP;
+    case KEY_DOWN: return GSG_BTN_DOWN;
+    case KEY_LEFT: return GSG_BTN_LEFT;
+    case KEY_RIGHT: return GSG_BTN_RIGHT;
+    case BTN_EAST: return GSG_BTN_A;
+    case BTN_NORTH: return GSG_BTN_B;
+    case BTN_SOUTH: return GSG_BTN_X;
+    case BTN_WEST: return GSG_BTN_Y;
+    case BTN_C: return GSG_BTN_L1;
+    case BTN_Z: return GSG_BTN_R1;
+    case BTN_TL2: return GSG_BTN_L2;
+    case BTN_TR2: return GSG_BTN_R2;
+    case BTN_MODE: return GSG_BTN_SELECT;
+    case BTN_TR: return GSG_BTN_START;
+    case KEY_HOME: return GSG_BTN_HOME;
+    }
+    return code == coin ? GSG_BTN_COIN : 0;
+}
+
+static uint16_t keypad_for_code(int code)
+{
+    switch (code) {
+    case KEY_KP0: return GSG_KEY(0);
+    case KEY_KP1: return GSG_KEY(1);
+    case KEY_KP2: return GSG_KEY(2);
+    case KEY_KP3: return GSG_KEY(3);
+    case KEY_KP4: return GSG_KEY(4);
+    case KEY_KP5: return GSG_KEY(5);
+    case KEY_KP6: return GSG_KEY(6);
+    case KEY_KP7: return GSG_KEY(7);
+    case KEY_KP8: return GSG_KEY(8);
+    case KEY_KP9: return GSG_KEY(9);
+    case KEY_9: return GSG_KEY_STAR;    /* device quirk: '*' reports KEY_9 */
+    case KEY_0: return GSG_KEY_POUND;   /* device quirk: '#' reports KEY_0 */
+    }
+    return 0;
+}
+
+/* ---- evdev devices -------------------------------------------------------- */
+enum role { ROLE_KEYS, ROLE_TRACKBALL, ROLE_VOLUME, ROLE_PADDLE };
+static const char *role_name[] = {"keys", "trackball", "volume", "paddle"};
+
+typedef struct {
+    int fd, index;
+    char name[128];
+    enum role role;
+    int paddle_axis, abs_min, abs_max;
+} dev;
+
+#define MAX_DEVS 16
+static dev g_devs[MAX_DEVS];
+static int g_ndevs;
+static int g_volume_delta;
+
+static void lower_copy(char *dst, const char *src, size_t n)
+{
+    size_t i = 0;
+    for (; src[i] && i + 1 < n; i++) dst[i] = (char)tolower((unsigned char)src[i]);
+    dst[i] = 0;
+}
+
+static bool has_role(enum role r)
+{
+    for (int i = 0; i < g_ndevs; i++)
+        if (g_devs[i].role == r) return true;
+    return false;
+}
+
+static void scan_devices(void)
+{
+    const char *forced_paddle = getenv("GSG_PADDLE_DEVICE");   /* name substring or /dev path */
+    const char *forced_axis = getenv("GSG_PADDLE_AXIS");       /* ABS code number */
+    for (int i = 0; i < 32 && g_ndevs < MAX_DEVS; i++) {
+        bool have = false;
+        for (int j = 0; j < g_ndevs; j++) have |= g_devs[j].index == i;
+        if (have) continue;
+        char path[64];
+        snprintf(path, sizeof path, "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        dev d;
+        memset(&d, 0, sizeof d);
+        d.fd = fd;
+        d.index = i;
+        d.paddle_axis = -1;
+        ioctl(fd, EVIOCGNAME(sizeof d.name - 1), d.name);
+        char ln[128];
+        lower_copy(ln, d.name, sizeof ln);
+        unsigned long absbits[NBITS(ABS_CNT)];
+        memset(absbits, 0, sizeof absbits);
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absbits), absbits);
+        bool forced = forced_paddle && (strstr(d.name, forced_paddle) || strcmp(path, forced_paddle) == 0);
+        int role = -1;
+        if (forced || strstr(ln, "paddle") || strstr(ln, "knob") || strstr(ln, "spinner") || strstr(ln, "dial")) {
+            role = ROLE_PADDLE;
+            int axis = forced_axis ? atoi(forced_axis) : -1;
+            for (int a = 0; axis < 0 && a < ABS_CNT; a++)
+                if (test_bit(a, absbits)) axis = a;
+            if (axis >= 0) {
+                struct input_absinfo ai;
+                if (ioctl(fd, EVIOCGABS(axis), &ai) == 0) { d.abs_min = ai.minimum; d.abs_max = ai.maximum; }
+                d.paddle_axis = axis;
+            }
+        } else if (strcmp(ln, "agpio-keys") == 0 || strstr(ln, "gamepad")) role = ROLE_KEYS;
+        else if (strstr(ln, "track") && strstr(ln, "ball")) {
+            role = ROLE_TRACKBALL;
+            ioctl(fd, EVIOCGRAB, 1);   /* keep firmware SDL from turning it into a cursor */
+        } else if (strcmp(ln, "zadc-keys") == 0) role = ROLE_VOLUME;
+        if (role < 0) { close(fd); continue; }
+        d.role = (enum role)role;
+        fprintf(stderr, "gsgrun: %s '%s' as %s\n", path, d.name, role_name[role]);
+        g_devs[g_ndevs++] = d;
+    }
+}
+
+static void handle_event(const dev *d, const struct input_event *ev, raw_input *raw)
+{
+    if (ev->type == EV_KEY) {
+        bool down = ev->value != 0;
+        if (ev->code == KEY_VOLUMEUP || ev->code == KEY_VOLUMEDOWN) {
+            if (ev->value == 1) g_volume_delta += ev->code == KEY_VOLUMEUP ? 1 : -1;
+            return;   /* never game input: firmware remaps them in game mode */
+        }
+        if (d->role == ROLE_VOLUME) return;
+        uint32_t b = button_for_code(ev->code);
+        if (b) { raw->held = down ? raw->held | b : raw->held & ~b; return; }
+        uint16_t k = keypad_for_code(ev->code);
+        if (k) { raw->keys = (uint16_t)(down ? raw->keys | k : raw->keys & ~k); return; }
+        if (d->role == ROLE_TRACKBALL && ev->code == BTN_LEFT)
+            raw->held = down ? raw->held | GSG_BTN_A : raw->held & ~(uint32_t)GSG_BTN_A;
+    } else if (ev->type == EV_REL) {
+        if (d->role == ROLE_TRACKBALL) {
+            /* Community ports observed REL_Z / REL_RX on this trackball; accept X/Y too. */
+            if (ev->code == REL_X || ev->code == REL_Z) raw->dx += ev->value;
+            else if (ev->code == REL_Y || ev->code == REL_RX) raw->dy += ev->value;
+        } else if (ev->code == REL_DIAL || ev->code == REL_WHEEL || ev->code == REL_HWHEEL) {
+            raw->paddle += ev->value * 512;   /* spinner-style paddle */
+        }
+    } else if (ev->type == EV_ABS && d->role == ROLE_PADDLE && ev->code == d->paddle_axis) {
+        int range = d->abs_max - d->abs_min;
+        if (range > 0) raw->paddle = (int32_t)((int64_t)(ev->value - d->abs_min) * 65535 / range - 32768);
+    }
+}
+
+static void poll_devices(raw_input *raw)
+{
+    for (int i = 0; i < g_ndevs; i++) {
+        struct input_event ev;
+        ssize_t n;
+        while ((n = read(g_devs[i].fd, &ev, sizeof ev)) == (ssize_t)sizeof ev) handle_event(&g_devs[i], &ev, raw);
+        if (n < 0 && errno == ENODEV) { close(g_devs[i].fd); g_devs[i].fd = -1; }
+    }
+    int w = 0;
+    for (int i = 0; i < g_ndevs; i++)
+        if (g_devs[i].fd >= 0) g_devs[w++] = g_devs[i];
+    g_ndevs = w;
+}
+
+/* ---- LEDs: logical id -> /sys/class/leds/<name>/brightness ---------------- */
+#define MAX_LED_PATHS 4
+static char g_led_paths[GSG_LED_COUNT][MAX_LED_PATHS][160];
+static int g_led_npaths[GSG_LED_COUNT];
+static int g_led_cur[GSG_LED_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1};
+
+static void leds_load(const char *path)
+{
+    static const char *names[GSG_LED_COUNT] = {"dpad", "abxy", "shoulders", "keypad", "trackball", "paddle",
+                                               "start_select", "coin"};
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[256], a[64], b[128];
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || sscanf(line, "%63s %127s", a, b) != 2) continue;
+        for (int i = 0; i < GSG_LED_COUNT; i++)
+            if (strcmp(a, names[i]) == 0 && g_led_npaths[i] < MAX_LED_PATHS)
+                snprintf(g_led_paths[i][g_led_npaths[i]++], 160, "/sys/class/leds/%s/brightness", b);
+    }
+    fclose(f);
+}
+
+static void cb_led(int led, uint8_t v)
+{
+    if (led < 0 || led >= GSG_LED_COUNT || g_led_cur[led] == v) return;
+    g_led_cur[led] = v;
+    for (int i = 0; i < g_led_npaths[led]; i++) {
+        int fd = open(g_led_paths[led][i], O_WRONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        char buf[8];
+        int n = snprintf(buf, sizeof buf, "%u", v);
+        if (write(fd, buf, (size_t)n) < 0) {}
+        close(fd);
+    }
+}
+
+/* ---- host callbacks ------------------------------------------------------ */
+static SDL_AudioDeviceID g_audio;
+
+static void cb_audio(const int16_t *s, int frames)
+{
+    if (!g_audio || !s || frames <= 0) return;
+    if (SDL_GetQueuedAudioSize(g_audio) < GSG_AUDIO_RATE * 4 / 8)   /* keep latency under ~125 ms */
+        SDL_QueueAudio(g_audio, s, (Uint32)frames * 4);
+}
+static void cb_log(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "[%6llu] ", (unsigned long long)g_frame);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+}
+static void cb_watch(const char *n, int t, size_t o) { (void)n; (void)t; (void)o; }
+static void cb_break(const char *r) { fprintf(stderr, "[%6llu] breakpoint: %s (ignored on device)\n", (unsigned long long)g_frame, r ? r : ""); }
+static void cb_marker(const char *l) { fprintf(stderr, "[%6llu] marker: %s\n", (unsigned long long)g_frame, l ? l : ""); }
+
+/* ---- probe mode ------------------------------------------------------------ */
+static int probe(int seconds)
+{
+    int fds[32], nfd = 0;
+    printf("== input devices ==\n");
+    for (int i = 0; i < 32; i++) {
+        char path[64];
+        snprintf(path, sizeof path, "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        char name[128] = {0};
+        ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
+        unsigned long evbits[NBITS(EV_CNT)], absbits[NBITS(ABS_CNT)], relbits[NBITS(REL_CNT)];
+        memset(evbits, 0, sizeof evbits);
+        memset(absbits, 0, sizeof absbits);
+        memset(relbits, 0, sizeof relbits);
+        ioctl(fd, EVIOCGBIT(0, sizeof evbits), evbits);
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absbits), absbits);
+        ioctl(fd, EVIOCGBIT(EV_REL, sizeof relbits), relbits);
+        printf("dev#%d event%-2d %-28s%s%s%s", nfd, i, name, test_bit(EV_KEY, evbits) ? " KEY" : "",
+               test_bit(EV_REL, evbits) ? " REL" : "", test_bit(EV_ABS, evbits) ? " ABS" : "");
+        for (int a = 0; a < ABS_CNT; a++)
+            if (test_bit(a, absbits)) {
+                struct input_absinfo ai;
+                ioctl(fd, EVIOCGABS(a), &ai);
+                printf(" abs%d[%d..%d]", a, ai.minimum, ai.maximum);
+            }
+        for (int r = 0; r < REL_CNT; r++)
+            if (test_bit(r, relbits)) printf(" rel%d", r);
+        printf("\n");
+        fds[nfd++] = fd;
+    }
+    printf("\n== LEDs (each lights for 0.7 s; note which control glows) ==\n");
+    DIR *dir = opendir("/sys/class/leds");
+    if (dir) {
+        struct dirent *e;
+        while ((e = readdir(dir))) {
+            if (e->d_name[0] == '.') continue;
+            char p[300];
+            snprintf(p, sizeof p, "/sys/class/leds/%s/brightness", e->d_name);
+            int fd = open(p, O_WRONLY | O_CLOEXEC);
+            if (fd < 0) { printf("  %s (not writable)\n", e->d_name); continue; }
+            printf("  %s\n", e->d_name);
+            fflush(stdout);
+            if (write(fd, "255", 3) < 0) {}
+            usleep(700000);
+            if (write(fd, "0", 1) < 0) {}
+            close(fd);
+        }
+        closedir(dir);
+    }
+    printf("\n== events for %d s: move every control, especially paddle and coin ==\n", seconds);
+    fflush(stdout);
+    for (int t = 0; t < seconds * 200; t++) {
+        for (int i = 0; i < nfd; i++) {
+            struct input_event ev;
+            while (read(fds[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
+                if (ev.type == EV_SYN) continue;
+                const char *ty = ev.type == EV_KEY ? "KEY" : ev.type == EV_REL ? "REL" : ev.type == EV_ABS ? "ABS" : "?";
+                printf("  dev#%d %s code=%d value=%d\n", i, ty, ev.code, ev.value);
+                fflush(stdout);
+            }
+        }
+        usleep(5000);
+    }
+    for (int i = 0; i < nfd; i++) close(fds[i]);
+    return 0;
+}
+
+static void make_dirs(const char *path)
+{
+    char buf[1100];
+    snprintf(buf, sizeof buf, "%s", path);
+    for (char *p = buf + 1; *p; p++)
+        if (*p == '/') { *p = 0; mkdir(buf, 0755); *p = '/'; }
+    mkdir(buf, 0755);
+}
+
+static void usage(void)
+{
+    fprintf(stderr,
+            "usage: gsgrun [--data DIR] [--leds FILE] [--window] <cart.so>\n"
+            "       gsgrun --probe [SECONDS]   list input devices and LEDs, print live events\n"
+            "Hold HOME for one second to exit.\n"
+            "env: GSG_PADDLE_DEVICE (name or /dev path), GSG_PADDLE_AXIS (ABS code), GSG_COIN_CODE (key code)\n");
+}
+
+int main(int argc, char **argv)
+{
+    const char *cart_path = NULL, *data_arg = NULL, *leds_arg = NULL;
+    bool windowed = false;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--probe")) return probe(i + 1 < argc ? atoi(argv[i + 1]) : 20);
+        else if (!strcmp(argv[i], "--data") && i + 1 < argc) data_arg = argv[++i];
+        else if (!strcmp(argv[i], "--leds") && i + 1 < argc) leds_arg = argv[++i];
+        else if (!strcmp(argv[i], "--window")) windowed = true;
+        else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) { usage(); return 0; }
+        else cart_path = argv[i];
+    }
+    if (!cart_path) { usage(); return 2; }
+
+    /* Defaults live beside cart: <dir>/data and <dir>/gsg-leds.txt */
+    char cart_dir[512], data_dir[1024], leds_file[1024];
+    snprintf(cart_dir, sizeof cart_dir, "%.500s", cart_path);
+    char *slash = strrchr(cart_dir, '/');
+    if (slash) *slash = 0; else snprintf(cart_dir, sizeof cart_dir, ".");
+    snprintf(data_dir, sizeof data_dir, "%.1000s", data_arg ? data_arg : "");
+    if (!data_arg) snprintf(data_dir, sizeof data_dir, "%s/data", cart_dir);
+    snprintf(leds_file, sizeof leds_file, "%.1000s", leds_arg ? leds_arg : "");
+    if (!leds_arg) snprintf(leds_file, sizeof leds_file, "%s/gsg-leds.txt", cart_dir);
+    make_dirs(data_dir);
+    leds_load(leds_file);
+
+    void *lib = dlopen(cart_path, RTLD_NOW | RTLD_LOCAL);
+    if (!lib) { fprintf(stderr, "gsgrun: %s\n", dlerror()); return 1; }
+    gsg_cart_entry_fn entry = (gsg_cart_entry_fn)dlsym(lib, GSG_CART_ENTRY_SYMBOL);
+    const gsg_cart *cart = entry ? entry() : NULL;
+    if (!cart || cart->api_version != GSG_API_VERSION || !cart->init || !cart->frame) {
+        fprintf(stderr, "gsgrun: %s is not a gsg cart (api %d)\n", cart_path, GSG_API_VERSION);
+        return 1;
+    }
+
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
+    SDL_ShowCursor(SDL_DISABLE);
+    SDL_Window *win = SDL_CreateWindow(cart->name ? cart->name : "gsgrun", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                       GSG_SCREEN_W, GSG_SCREEN_H, windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+    if (!win) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
+    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
+    if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
+    SDL_RenderSetLogicalSize(ren, GSG_SCREEN_W, GSG_SCREEN_H);   /* HDMI: scale to TV */
+    SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, GSG_SCREEN_W, GSG_SCREEN_H);
+
+    SDL_AudioSpec want, have;
+    SDL_zero(want);
+    want.freq = GSG_AUDIO_RATE;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = 1024;
+    g_audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (g_audio) SDL_PauseAudioDevice(g_audio, 0);
+    else fprintf(stderr, "gsgrun: no audio: %s\n", SDL_GetError());
+
+    uint16_t *fb = (uint16_t *)calloc((size_t)GSG_SCREEN_W * GSG_SCREEN_H, 2);
+    void *state = calloc(1, cart->state_size ? cart->state_size : 1);
+    gsg_host host;
+    memset(&host, 0, sizeof host);
+    host.api_version = GSG_API_VERSION;
+    host.host_name = "gsgrun";
+    host.fb = fb;
+    host.pitch = GSG_SCREEN_W;
+    host.audio_push = cb_audio;
+    host.led_set = cb_led;
+    host.log = cb_log;
+    host.watch = cb_watch;
+    host.breakpoint = cb_break;
+    host.marker = cb_marker;
+    host.data_dir = data_dir;
+
+    scan_devices();
+    if (!has_role(ROLE_KEYS)) fprintf(stderr, "gsgrun: no agpio-keys device; using SDL keyboard fallback\n");
+    if (!has_role(ROLE_PADDLE))
+        fprintf(stderr, "gsgrun: paddle device not identified; run 'gsgrun --probe' and set GSG_PADDLE_DEVICE\n");
+
+    cart->init(&host, state);
+    raw_input raw;
+    prev_input prev;
+    memset(&raw, 0, sizeof raw);
+    memset(&prev, 0, sizeof prev);
+    uint32_t home_down_at = 0, last_scan = SDL_GetTicks();
+    bool running = true;
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    uint64_t next = SDL_GetPerformanceCounter();
+    while (running) {
+        SDL_Event e;
+        uint32_t kb_held = 0;
+        while (SDL_PollEvent(&e))
+            if (e.type == SDL_QUIT) running = false;
+        if (!has_role(ROLE_KEYS)) {   /* desktop fallback */
+            const Uint8 *ks = SDL_GetKeyboardState(NULL);
+            if (ks[SDL_SCANCODE_UP]) kb_held |= GSG_BTN_UP;
+            if (ks[SDL_SCANCODE_DOWN]) kb_held |= GSG_BTN_DOWN;
+            if (ks[SDL_SCANCODE_LEFT]) kb_held |= GSG_BTN_LEFT;
+            if (ks[SDL_SCANCODE_RIGHT]) kb_held |= GSG_BTN_RIGHT;
+            if (ks[SDL_SCANCODE_X]) kb_held |= GSG_BTN_A;
+            if (ks[SDL_SCANCODE_Z]) kb_held |= GSG_BTN_B;
+            if (ks[SDL_SCANCODE_RETURN]) kb_held |= GSG_BTN_START;
+            if (ks[SDL_SCANCODE_ESCAPE]) running = false;
+        }
+        if (SDL_GetTicks() - last_scan > 2000) { scan_devices(); last_scan = SDL_GetTicks(); }
+        poll_devices(&raw);
+        if (g_volume_delta) {
+            char cmd[96];
+            snprintf(cmd, sizeof cmd, "amixer -q sset Master %d%%%c >/dev/null 2>&1 &", 10 * abs(g_volume_delta),
+                     g_volume_delta > 0 ? '+' : '-');
+            if (system(cmd) != 0) {}
+            g_volume_delta = 0;
+        }
+        raw_input fr = raw;
+        fr.held |= kb_held;
+        gsg_input in = build_input(&fr, &prev, g_frame);
+        raw.dx = raw.dy = 0;
+
+        /* Hold HOME one second to exit; a tap still reaches the cart. */
+        if (in.held & GSG_BTN_HOME) {
+            if (!home_down_at) home_down_at = SDL_GetTicks();
+            else if (SDL_GetTicks() - home_down_at > 1000) running = false;
+        } else home_down_at = 0;
+
+        cart->frame(&host, state, &in);
+        g_frame++;
+        SDL_UpdateTexture(tex, NULL, fb, GSG_SCREEN_W * 2);
+        SDL_RenderClear(ren);
+        SDL_RenderCopy(ren, tex, NULL, NULL);
+        SDL_RenderPresent(ren);
+
+        /* Pace to 60 Hz even without vsync. */
+        next += freq / GSG_FPS;
+        uint64_t now = SDL_GetPerformanceCounter();
+        if (now < next) SDL_Delay((Uint32)((next - now) * 1000 / freq));
+        else if (now - next > freq / 4) next = now;
+    }
+    if (cart->shutdown) cart->shutdown(&host, state);
+    for (int i = 0; i < GSG_LED_COUNT; i++) cb_led(i, 0);
+    if (g_audio) SDL_CloseAudioDevice(g_audio);
+    SDL_DestroyTexture(tex);
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    dlclose(lib);
+    free(state);
+    free(fb);
+    return 0;
+}
