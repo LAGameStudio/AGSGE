@@ -13,8 +13,11 @@
 
 #include "../common/input_builder.h"
 #include "../common/platform.h"
+#include "desktop.h"
 #include "draw.h"
+#include "go_export.h"
 #include "machine.h"
+#include "menu.h"
 #include "replay.h"
 #include "skin.h"
 
@@ -28,8 +31,9 @@ void usage()
 {
     printf(
         "gsgsim %s - GameStation Go simulator\n\n"
-        "usage: gsgsim [options] <cart.so|cart.dll>\n"
-        "       gsgsim [options] --core <core_libretro.so|.dll> <rom>\n\n"
+        "usage: gsgsim [options] [cart.so|cart.dll]      (no cart: starts Lumen)\n"
+        "       gsgsim [options] --core <core_libretro.so|.dll> <rom>\n"
+        "       gsgsim [--data DIR] --export-go <cart>     build cart's source for the device\n\n"
         "options:\n"
         "  --core PATH          run content through a libretro core\n"
         "  --opt KEY=VALUE      libretro core option (repeatable)\n"
@@ -45,7 +49,12 @@ void usage()
         "  --input F-G:SPEC     hold buttons/keys in SPEC from frame F through frame G\n"
         "  --exit-after N       quit after N machine frames\n"
         "  --ui-shot FILE       save whole window as BMP when quitting\n"
-        "  --keys               print host key bindings\n",
+        "  --export-go          rebuild the cart's C source as a GameStation Go device cart in\n"
+        "                       DATA/go/<cart>/ (WSL2 on Windows, arm-linux-gnueabihf-gcc elsewhere)\n"
+        "  --export-to DIR      with --export-go: copy the result to DIR/<cart>/ (e.g. SD card bin folder)\n"
+        "  --export-plan        show which sources --export-go would build, then exit\n"
+        "  --keys               print host key bindings\n"
+        "\nRight-click the simulator for its menu: load a cart, switch carts, Export for Go.\n",
         kVersion);
 }
 
@@ -65,6 +74,10 @@ void print_keys()
         "  Thumb L / R      F, G  (BTN_THUMBL/R; physical control unconfirmed)\n"
         "  Trackball keys   with mouse captured: left = A + ball left, right = B + ball right\n"
         "  Any control      click or hold it on device skin\n"
+        "Simulator menu     right-click (Menu key or Shift+F10 also open it)\n"
+        "  Load from...     pick any cart (.so/.dll) or .gsgrec recording\n"
+        "  Diagnostic Cart  Input Lab;   Lumen  demo game\n"
+        "  Export for Go    build the loaded cart's source for the device (WSL2 on Windows)\n"
         "Debugger\n"
         "  F1 inspector   F2 pause   F3 step frame   F4 slow motion   ` (hold) fast forward\n"
         "  Backspace (hold) rewind   F5 save state   F9 load state   F6 next memory region\n"
@@ -147,6 +160,8 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> core_opts;
     long headless = -1;
     bool screen_only = false, inspector = false;
+    bool export_go = false, export_plan = false;
+    std::string export_to;
 };
 
 bool parse_args(int argc, char **argv, Options &o)
@@ -177,6 +192,9 @@ bool parse_args(int argc, char **argv, Options &o)
         else if (a == "--exit-after") { std::string n; if (!next(n)) return false; o.exit_after = atol(n.c_str()); }
         else if (a == "--ui-shot") { if (!next(o.ui_shot)) return false; }
         else if (a == "--inspector") o.inspector = true;
+        else if (a == "--export-go") o.export_go = true;
+        else if (a == "--export-plan") o.export_plan = true;
+        else if (a == "--export-to") { if (!next(o.export_to)) return false; o.export_go = true; }
         else if (a == "--opt") {
             std::string kv;
             if (!next(kv)) return false;
@@ -257,6 +275,22 @@ int run_headless(Options &o)
     return 0;
 }
 
+// Carts that ship with AGSGE: release zips keep them in carts/, build trees next to gsgsim.
+std::string find_builtin_cart(const std::string &name)
+{
+    std::string file = name + dl_suffix(), d = exe_dir();
+    for (const std::string &dir : {d, join_path(d, "carts"), join_path(d, "../carts"), join_path(d, "../lib/agsge")}) {
+        std::string p = join_path(dir, file);
+        if (file_exists(p)) return absolute_path(p);
+    }
+    return "";
+}
+
+bool same_file(const std::string &a, const std::string &b)
+{
+    return !a.empty() && !b.empty() && absolute_path(a) == absolute_path(b);
+}
+
 // ---------------------------------------------------------------------------
 struct RewindEntry {
     std::vector<uint8_t> pre;
@@ -281,7 +315,27 @@ private:
     void toggle_record();
     void start_replay(const std::string &path);
     void screenshot();
-    void status(const std::string &s) { status_ = s; status_until_ = SDL_GetTicks() + 2500; global_log().add(m_->frame_count, 0, s); }
+    void status(const std::string &s, uint32_t ms = 2500, int level = 0)
+    {
+        status_ = s;
+        status_until_ = SDL_GetTicks() + ms;
+        global_log().add(m_ ? m_->frame_count : 0, level, s);
+    }
+
+    // Right-click menu
+    enum MenuId { kLoadFrom = 1, kDiagnostic, kLumen, kExport, kOpenExport, kReset };
+    bool modal() const { return menu_.is_open() || prompt_.is_open() || notice_.is_open(); }
+    void open_menu(float x, float y);
+    void menu_choose(int id);
+    void load_from_dialog();
+    bool load_path(const std::string &path);
+    void begin_export();
+    void pick_export_source(const std::string &message);
+    void choose_export_destination(const ExportPlan &plan);
+    void start_export(const ExportPlan &plan);
+    void poll_export();
+    void error_box(const std::string &title, const std::string &text);
+    void draw_export_badge(float sx, float sy);
 
     Options opt_;
     std::unique_ptr<Machine> m_;
@@ -334,6 +388,15 @@ private:
     double frame_ms_ = 0;
     bool vsync_ = false;
     int layout_w_ = 0, layout_h_ = 0;
+
+    ContextMenu menu_;
+    PathPrompt prompt_;
+    NoticeDialog notice_;
+    enum class PromptFor { Cart, Source, ExportDir } prompt_for_ = PromptFor::Cart;
+    ExportPlan pending_export_;
+    ExportJob export_;
+    std::string export_line_, last_export_dir_;
+    float mouse_x_ = 0, mouse_y_ = 0;
 };
 
 bool App::init_sdl()
@@ -419,8 +482,41 @@ uint16_t key_to_keypad(SDL_Keycode k)
 
 void App::handle_event(const SDL_Event &e)
 {
+    if (e.type == SDL_MOUSEMOTION) { mouse_x_ = (float)e.motion.x; mouse_y_ = (float)e.motion.y; }
+    if (e.type == SDL_QUIT) { running_ = false; return; }
+    if (notice_.is_open()) {
+        if (notice_.handle_event(e) == NoticeDialog::kOpenLog && !open_folder(notice_.log_path()))
+            status("log path copied to clipboard", 3000);
+        return;
+    }
+    if (prompt_.is_open()) {
+        int r = prompt_.handle_event(e);
+        if (r == 1) {
+            std::string path = prompt_.text();
+            if (prompt_for_ == PromptFor::Cart) load_path(path);
+            else if (prompt_for_ == PromptFor::ExportDir) {
+                if (!make_dirs(path)) status("cannot use folder " + path, 4000, 2);
+                else {
+                    ExportPlan p = pending_export_;
+                    remember_export_parent(opt_.data_dir, path);
+                    deliver_to(p, path);
+                    start_export(p);
+                }
+            }
+            else if (!file_exists(path)) status("not found: " + path, 4000, 1);
+            else if (write_sidecar(opt_.content, opt_.data_dir, path).empty()) status("cannot save source map", 4000, 2);
+            else begin_export();
+        }
+        return;
+    }
+    if (menu_.is_open()) {
+        if (int id = menu_.handle_event(e)) menu_choose(id);
+        // A click outside the menu only closes it; it does not reach the device.
+        if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_KEYDOWN ||
+            e.type == SDL_TEXTINPUT || e.type == SDL_MOUSEWHEEL)
+            return;
+    }
     switch (e.type) {
-    case SDL_QUIT: running_ = false; break;
     case SDL_CONTROLLERDEVICEADDED:
         if (!pad_) pad_ = SDL_GameControllerOpen(e.cdevice.which);
         break;
@@ -434,18 +530,19 @@ void App::handle_event(const SDL_Event &e)
         std::string path = e.drop.file;
         SDL_free(e.drop.file);
         std::string ext = extension_lower(path);
-        if (ext == ".gsgrec") { start_replay(path); break; }
-        if ((ext == ".so" || ext == ".dll") && m_->kind() == "cart") {
-            std::string err;
-            auto nm = make_cart_machine(path, opt_.data_dir, &err);
-            if (nm) { m_ = std::move(nm); opt_.content = path; rewind_.clear(); rewind_bytes_ = 0; status("loaded " + base_name(path)); }
-            else status("cannot load: " + err);
-        } else status("drop a cart (.so/.dll) or a .gsgrec recording");
+        if (ext == ".gsgrec" || ext == ".so" || ext == ".dll") load_path(path);
+        else status("drop a cart (.so/.dll) or a .gsgrec recording");
         break;
     }
     case SDL_KEYDOWN: {
         SDL_Keycode k = e.key.keysym.sym;
         if (e.key.repeat) break;
+        if (k == SDLK_APPLICATION || (k == SDLK_F10 && (e.key.keysym.mod & KMOD_SHIFT))) {
+            int lw, lh;
+            SDL_RenderGetLogicalSize(ren_, &lw, &lh);
+            open_menu(lw / 2.f - 160, lh / 3.f);
+            return;
+        }
         switch (k) {
         case SDLK_F1: inspector_ = !inspector_; return;
         case SDLK_F2: paused_ = !paused_; status(paused_ ? "paused" : "running"); return;
@@ -500,6 +597,7 @@ void App::handle_event(const SDL_Event &e)
             if (e.button.button == SDL_BUTTON_RIGHT) { mouse_buttons_ |= GSG_BTN_B; mouse_aux_ |= GSG_AUX_BALL_RIGHT; }
             break;
         }
+        if (e.button.button == SDL_BUTTON_RIGHT) { open_menu((float)e.button.x, (float)e.button.y); break; }
         if (screen_only_ || e.button.button != SDL_BUTTON_LEFT) break;
         Hit h = skin_.hit((float)e.button.x, (float)e.button.y);
         if (h.kind == HitKind::Button) mouse_buttons_ |= h.bit;
@@ -598,6 +696,7 @@ void App::update_host_input()
         if (std::abs(ry) > 6000) raw_.trackball_dy += ry / 1500;
     }
     paddle_ = std::max(-32768, std::min(32767, paddle_));
+    if (modal()) { held = 0; keys = 0; aux = 0; }   // typing a path must not press buttons
     raw_.held = held;
     raw_.keys = keys;
     raw_.aux = aux;
@@ -713,6 +812,235 @@ void App::start_replay(const std::string &path)
     rewind_.clear();
     rewind_bytes_ = 0;
     status("replaying " + base_name(path) + " (" + std::to_string(play_.inputs.size()) + " frames)");
+}
+
+// ---------------------------------------------------------------------------
+// Right-click menu
+
+void App::open_menu(float x, float y)
+{
+    if (captured_) return;   // captured right button is B on the trackball
+    bool is_cart = m_->kind() == "cart";
+    std::string diag = find_builtin_cart("inputlab"), lumen = find_builtin_cart("lumen");
+    std::vector<MenuItem> items;
+    MenuItem head;
+    head.header = true;
+    head.label = (is_cart ? base_name(opt_.content) : m_->title() + " (libretro)").substr(0, 40);
+    items.push_back(head);
+
+    auto item = [&](int id, const std::string &label, const std::string &hint, bool enabled, bool checked = false) {
+        MenuItem it;
+        it.id = id; it.label = label; it.hint = hint; it.enabled = enabled; it.checked = checked;
+        items.push_back(it);
+    };
+    auto sep = [&] { MenuItem it; it.separator = true; items.push_back(it); };
+
+    item(kLoadFrom, "Load from...", "", true);
+    sep();
+    item(kDiagnostic, "Diagnostic Cart", diag.empty() ? "not found" : "Input Lab", !diag.empty(),
+         is_cart && same_file(diag, opt_.content));
+    item(kLumen, "Lumen", lumen.empty() ? "not found" : "demo", !lumen.empty(), is_cart && same_file(lumen, opt_.content));
+    sep();
+    if (export_.running()) item(kExport, "Export for Go...", "building...", false);
+    else item(kExport, "Export for Go...", is_cart ? "WSL2" : "carts only", is_cart);
+#ifndef _WIN32
+    items.back().hint = is_cart ? "ARM gcc" : "carts only";
+#endif
+    if (!last_export_dir_.empty()) item(kOpenExport, "Open export folder", "", true);
+    sep();
+    item(kReset, "Reset", "F10", true);
+
+    int lw, lh;
+    SDL_RenderGetLogicalSize(ren_, &lw, &lh);
+    menu_.open(std::move(items), x, y, (float)lw, (float)lh);
+}
+
+void App::menu_choose(int id)
+{
+    switch (id) {
+    case kLoadFrom: load_from_dialog(); break;
+    case kDiagnostic: load_path(find_builtin_cart("inputlab")); break;
+    case kLumen: load_path(find_builtin_cart("lumen")); break;
+    case kExport: begin_export(); break;
+    case kOpenExport:
+        if (!open_folder(last_export_dir_)) status("open " + last_export_dir_ + " in your file manager", 5000);
+        break;
+    case kReset: m_->reset(); rewind_.clear(); rewind_bytes_ = 0; status("reset"); break;
+    }
+}
+
+void App::load_from_dialog()
+{
+    std::string start = m_->kind() == "cart" ? absolute_path(opt_.content) : exe_dir();
+    std::string path;
+    render();   // the dialog blocks this loop; do not leave the closed menu on screen
+    DialogResult r = open_file_dialog(win_, "Load GameStation Go cart", start, "GameStation Go carts",
+                                      {dl_suffix(), ".gsgrec"}, path);
+    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (r == DialogResult::Picked) load_path(path);
+    else if (r == DialogResult::Unavailable) {
+        prompt_for_ = PromptFor::Cart;
+        prompt_.open("Load cart from path", m_->kind() == "cart" ? join_path(dir_name(start), "") : join_path(start, ""));
+    }
+}
+
+bool App::load_path(const std::string &path)
+{
+    if (path.empty()) return false;
+    std::string ext = extension_lower(path);
+    if (ext == ".gsgrec") { start_replay(path); return true; }
+    if (!file_exists(path)) { status("not found: " + path, 4000, 1); return false; }
+    std::string err;
+    auto nm = make_cart_machine(path, opt_.data_dir, &err);
+    if (!nm) {
+        status("cannot load " + base_name(path) + ": " + err, 5000, 2);
+        return false;
+    }
+    if (recording_) toggle_record();   // a recording belongs to the cart it started on
+    replaying_ = false;
+    m_ = std::move(nm);
+    opt_.content = path;
+    opt_.core.clear();
+    rewind_.clear();
+    rewind_bytes_ = 0;
+    mem_prev_.clear();
+    mem_region_ = 0;
+    mem_scroll_ = 0;
+    paused_ = false;
+    open_audio();
+    SDL_SetWindowTitle(win_, ("gsgsim - " + m_->title()).c_str());
+    status("loaded " + base_name(path));
+    return true;
+}
+
+void App::error_box(const std::string &title, const std::string &text)
+{
+    global_log().add(m_->frame_count, 2, title + ": " + text.substr(0, text.find('\n')));
+    menu_.close();
+    notice_.open(title, text);
+}
+
+void App::begin_export()
+{
+    if (m_->kind() != "cart") { status("Export for Go works on native carts", 4000, 1); return; }
+    if (export_.running()) { status("an export is already running"); return; }
+    ExportPlan plan;
+    PlanProblem problem;
+    std::string msg;
+    if (!plan_export(opt_.content, opt_.data_dir, plan, problem, msg)) {
+        if (problem == PlanProblem::NoSource) pick_export_source(msg);
+        else error_box("Export for Go", msg);
+        return;
+    }
+    choose_export_destination(plan);
+}
+
+// Ask before building: default folder (gsg-data/go/<cart>) or one the user picks.
+void App::choose_export_destination(const ExportPlan &plan)
+{
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Export here"},
+        {0, 2, "Choose folder..."},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+    };
+    std::string text = "Export " + plan.name + " for GameStation Go to:\n\n" + plan.out_dir +
+                       "\n\nOr choose a folder, such as your SD card's bin folder; gsgsim puts the cart in a " +
+                       plan.name + " folder inside it.";
+    SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT, win_,
+                              "Export for Go", text.c_str(), 3, buttons, nullptr};
+    int choice = 0;
+    render();
+    if (SDL_ShowMessageBox(&box, &choice) != 0) choice = 1;   // no dialog available: use the default
+    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (choice == 1) { start_export(plan); return; }
+    if (choice != 2) return;
+    std::string parent;
+    DialogResult r = choose_folder_dialog(win_, "Export " + plan.name + " for Go into...",
+                                          remembered_export_parent(opt_.data_dir), parent);
+    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (r == DialogResult::Unavailable) {
+        pending_export_ = plan;
+        prompt_for_ = PromptFor::ExportDir;
+        prompt_.open("Folder to export " + plan.name + " into", join_path(remembered_export_parent(opt_.data_dir), ""));
+        return;
+    }
+    if (r != DialogResult::Picked) return;
+    ExportPlan p = plan;
+    remember_export_parent(opt_.data_dir, parent);
+    deliver_to(p, parent);
+    start_export(p);
+}
+
+void App::start_export(const ExportPlan &plan)
+{
+    std::string msg;
+    if (!export_.start(plan, msg)) { error_box("Export for Go", msg); return; }
+    export_line_ = "starting";
+    global_log().add(m_->frame_count, 3, "export " + plan.name + " for Go: " + std::to_string(plan.sources.size()) +
+                     " source(s) via " + plan.source_origin + ", to " + export_.result_dir());
+    status("exporting " + plan.name + " to " + export_.result_dir(), 4000);
+}
+
+// No source known for this cart: let the user point at it once, and remember it in a sidecar.
+void App::pick_export_source(const std::string &message)
+{
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Choose source..."},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+    };
+    std::string text = message + "\n\nChoose the cart's main .c file and gsgsim will remember it.";
+    SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, win_, "Export for Go", text.c_str(), 2, buttons, nullptr};
+    int choice = 0;
+    if (SDL_ShowMessageBox(&box, &choice) != 0 || choice != 1) return;
+    std::string start = dir_name(absolute_path(opt_.content)), src;
+    render();
+    DialogResult r = open_file_dialog(win_, "Choose cart source (.c)", start, "C source", {".c"}, src);
+    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (r == DialogResult::Unavailable) {
+        prompt_for_ = PromptFor::Source;
+        prompt_.open("Path to " + stem(opt_.content) + "'s main .c file", join_path(start, ""));
+        return;
+    }
+    if (r != DialogResult::Picked) return;
+    std::string saved = write_sidecar(opt_.content, opt_.data_dir, src);
+    if (saved.empty()) { error_box("Export for Go", "Cannot save the source map for " + base_name(opt_.content)); return; }
+    global_log().add(m_->frame_count, 0, "source map saved: " + saved);
+    begin_export();
+}
+
+void App::poll_export()
+{
+    std::vector<std::string> lines;
+    bool finished = export_.poll(lines);
+    for (const std::string &l : lines) {
+        if (l.rfind("GSG-", 0) == 0 || l.empty()) continue;
+        global_log().add(m_->frame_count, 0, "  " + l);
+        export_line_ = l;
+    }
+    if (!finished) return;
+    const ExportPlan &p = export_.plan();
+    if (export_.succeeded()) {
+        last_export_dir_ = export_.result_dir();
+        status("exported " + p.name + " for Go: " + last_export_dir_, 8000, 3);
+        global_log().add(m_->frame_count, 3, "copy that folder to /sdcard/bin/" + p.name + "/ and start run-" + p.name + ".sh");
+    } else {
+        status("export failed (see log)", 5000, 2);
+        error_box("Export for Go failed", export_.failure());
+    }
+}
+
+void App::draw_export_badge(float sx, float sy)
+{
+    if (!export_.running()) return;
+    std::string title = "EXPORTING " + export_.plan().name + " FOR GO";
+    std::string dots(1 + (SDL_GetTicks() / 300) % 3, '.');
+    std::string line = export_line_.size() > 56 ? export_line_.substr(0, 53) + "..." : export_line_;
+    float w = std::max(Draw::text_width(title + "...", 1.5f), Draw::text_width(line, 1.f)) + 28;
+    float x = sx + GSG_SCREEN_W - w - 12, y = sy + 12;
+    draw_->round_rect(x, y, w, 46, 8, rgba(0x0F2A33, 225), rgba(0x0A1C22, 225));
+    draw_->round_frame(x, y, w, 46, 8, 1.5f, rgba(0x38D6FF, 160));
+    draw_->text(x + 14, y + 9, 1.5f, rgba(0x38D6FF), title + dots);
+    draw_->text(x + 14, y + 30, 1.f, rgba(0x9AA3B5), line);
 }
 
 void App::screenshot()
@@ -872,7 +1200,7 @@ void App::draw_inspector(float x, float y, float w, float h)
         d.text(cx, cy, 1, c, std::string(buf).substr(0, 66));
         cy += 13;
     }
-    d.text(cx, y + h - 18, 1, rgba(0x5A6070), "F1 panel F2 pause F3 step F4 slow BKSP rewind F7 rec F12 shot");
+    d.text(cx, y + h - 18, 1, rgba(0x5A6070), "F1 panel F2 pause F3 step BKSP rewind F7 rec F12 shot RMB menu");
 }
 
 void App::render(bool present)
@@ -924,7 +1252,11 @@ void App::render(bool present)
         draw_->round_rect(sx + (GSG_SCREEN_W - tw) / 2, sy + GSG_SCREEN_H - 44, tw, 30, 8, rgba(0x000000, 190), rgba(0x000000, 190));
         draw_->text_center(sx + GSG_SCREEN_W / 2, sy + GSG_SCREEN_H - 36, 1.5f, rgba(0xE8ECF4), status_);
     }
+    draw_export_badge(sx, sy);
     if (inspector_) draw_inspector(lw - panel_w, 0, panel_w, lh);
+    menu_.draw(*draw_);
+    prompt_.draw(*draw_, lw, lh);
+    notice_.draw(*draw_, lw, lh);
     if (present) SDL_RenderPresent(ren_);
 }
 
@@ -945,6 +1277,7 @@ int App::run()
     if (!opt_.replay.empty()) start_replay(opt_.replay);
     if (!opt_.record.empty()) toggle_record();
     global_log().add(0, 0, "gsgsim " + std::string(kVersion) + " running " + m_->title() + "  (--keys lists controls)");
+    status("right-click for menu: load carts, Export for Go", 4000);
 
     uint64_t freq = SDL_GetPerformanceFrequency();
     uint64_t prev = SDL_GetPerformanceCounter();
@@ -955,6 +1288,7 @@ int App::run()
         SDL_Event e;
         while (SDL_PollEvent(&e)) handle_event(e);
         update_host_input();
+        poll_export();
 
         if (SDL_GetTicks() - reload_check > 400) {
             reload_check = SDL_GetTicks();
@@ -971,7 +1305,9 @@ int App::run()
         double frame_dt = 1.0 / m_->fps();
 
         int ran = 0;
-        if (rewinding) {
+        if (modal()) {
+            acc = 0;   // menu or prompt open: hold the machine still
+        } else if (rewinding) {
             acc += dt;
             while (acc >= frame_dt && ran < 2) { acc -= frame_dt; tick_machine(true); ran++; }
             if (acc > frame_dt * 2) acc = 0;
@@ -1027,6 +1363,12 @@ int main(int argc, char **argv)
 {
     Options o;
     if (!parse_args(argc, argv, o)) { usage(); return 2; }
+    if (o.export_go || o.export_plan) {
+        if (o.content.empty()) { fprintf(stderr, "gsgsim: --export-go needs a cart path\n"); return 2; }
+        return export_cli(o.content, o.data_dir, o.export_plan, o.export_to);
+    }
+    // Started with no cart (double-clicked): open Lumen, then the menu loads anything else.
+    if (o.content.empty() && o.core.empty() && o.headless < 0) o.content = find_builtin_cart("lumen");
     if (o.content.empty()) { usage(); return 2; }
     if (o.headless >= 0) return run_headless(o);
     App app(o);

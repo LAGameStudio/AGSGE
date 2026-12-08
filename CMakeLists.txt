@@ -64,9 +64,16 @@ set(GSG_COMMON_SRC src/common/platform.cpp)
 if(GSG_BUILD_SIM)
   add_executable(gsgsim
     src/sim/main.cpp src/sim/cart_machine.cpp src/sim/retro_machine.cpp
-    src/sim/draw.cpp src/sim/skin.cpp ${GSG_COMMON_SRC})
+    src/sim/draw.cpp src/sim/skin.cpp src/sim/menu.cpp src/sim/desktop.cpp src/sim/go_export.cpp
+    ${GSG_COMMON_SRC})
   target_include_directories(gsgsim PRIVATE include third_party/libretro)
-  target_link_libraries(gsgsim PRIVATE SDL2::SDL2 ${CMAKE_DL_LIBS})
+  find_package(Threads REQUIRED)
+  target_link_libraries(gsgsim PRIVATE SDL2::SDL2 ${CMAKE_DL_LIBS} Threads::Threads)
+  if(WIN32)
+    target_link_libraries(gsgsim PRIVATE comdlg32 shell32 ole32 uuid)
+    # Folder picker (IFileOpenDialog) needs Windows 7 API; older MinGW headers default lower.
+    target_compile_definitions(gsgsim PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+  endif()
   target_compile_definitions(gsgsim PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
   if(NOT MSVC)
     target_compile_options(gsgsim PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -115,6 +122,12 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   add_test(NAME inputlab_diag COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:inputlab> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/inputlab_diag.cmake)
+  # Export for Go: the cart's sidecar must lead back to its source (no cross compiler needed).
+  add_test(NAME export_plan COMMAND gsgsim --data ${_t}/data --export-plan $<TARGET_FILE:lumen>)
+  # Pass only on a resolved plan: an error message also names the source path.
+  set_tests_properties(export_plan PROPERTIES
+    PASS_REGULAR_EXPRESSION "\n  [^\n]*examples[/\\\\]lumen[/\\\\]lumen\\.c\n.*\noutput "
+    FAIL_REGULAR_EXPRESSION "gsgsim:|does not exist|No source")
   add_test(NAME lumen_aim COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/lumen_aim.cmake)
