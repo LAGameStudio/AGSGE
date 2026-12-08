@@ -47,7 +47,32 @@ If a hot reload changes `state_size`, gsgsim logs a warning and restarts the car
 
 Buttons: `GSG_BTN_UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `SELECT`, `START`, `HOME`, `COIN`.
 
-gsgrun reserves a one-second hold on Home for exit; a tap still reaches the cart. Paddle and Coin have not been confirmed on hardware (see [HARDWARE.md](HARDWARE.md)), so give players another way to do whatever those controls do. Lumen, for example, lets D-pad and shoulders turn its shield.
+`aux_held`, `aux_pressed` and `aux_released` report thumb buttons, volume keys and trackball buttons; see [Diagnostic inputs](#diagnostic-inputs).
+
+gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in spinner moves the paddle position by relative detents. gsgrun clamps that position to the paddle range and responds immediately when the spinner reverses at either limit. Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
+
+## Diagnostic inputs
+
+Two additions serve diagnostics and controls whose physical identity is unconfirmed. Both occupy space that API version 1 reserved, so carts built earlier still load and hosts built earlier report zeros and `NULL`.
+
+**Auxiliary inputs.** `aux_held`, `aux_pressed` and `aux_released` in `gsg_input` carry `GSG_AUX_*` bits:
+
+| Bit | Source | Status |
+|---|---|---|
+| `GSG_AUX_THUMBL`, `GSG_AUX_THUMBR` | `BTN_THUMBL`, `BTN_THUMBR` on `agpio-keys` | In a community port's button walk; physical control unconfirmed |
+| `GSG_AUX_VOL_DOWN`, `GSG_AUX_VOL_UP` | `zadc-keys` | Verified. gsgrun still changes volume; never treat these as game buttons, because firmware remaps them in game mode. |
+| `GSG_AUX_BALL_LEFT`, `_RIGHT`, `_MIDDLE` | `BTN_LEFT`/`BTN_RIGHT`/`BTN_MIDDLE` on trackball device | Handled by community port code; physical buttons unconfirmed. A left click also sets `GSG_BTN_A`. |
+
+**Raw events.** `host->raw_events(&events)` returns how many `gsg_raw_event` records arrived since the previous frame and points `events` at them; `host->raw_device_name(device)` names a device. Each record holds evdev `type`, `code` and `value`, a microsecond timestamp, a `GSG_RAW_SRC_*` source and flags: `GSG_RAW_MAPPED` when host turned it into `gsg_input`, `GSG_RAW_SYNTHETIC` when a simulator made it up. gsgrun also opens input devices it does not recognise, passively and without grabbing them, so their events appear here unmapped.
+
+```c
+const gsg_raw_event *ev;
+int n = host->raw_events ? host->raw_events(&ev) : 0;
+for (int i = 0; i < n; i++)
+    if (!(ev[i].flags & GSG_RAW_MAPPED)) host->log("unknown code %u", ev[i].code);
+```
+
+Raw events are not part of recorded input on hardware, so gameplay must never depend on them. gsgsim synthesizes them from simulated input with codes gsgrun expects, which keeps replays exact but proves nothing about real codes. [Input Lab](INPUTLAB.md) shows both features in use.
 
 ## Video
 
@@ -115,4 +140,4 @@ gsgsim --headless 600 --input 60:start --input 120:a+left --input 200:paddle=900
 gsgsim --headless 600 --replay run.gsgrec --screenshot replay.bmp mygame.so
 ```
 
-`--input F:SPEC` presses buttons for two frames starting at frame F; specs combine with `+`. After a headless run, gsgsim prints every watch value, which makes simple assertions possible from a shell script. `tests/replay_check.cmake` shows a complete determinism test.
+`--input F:SPEC` presses buttons for two frames starting at frame F; `--input F-G:SPEC` holds them from frame F through frame G; specs combine with `+`. Auxiliary inputs use names `thumbl`, `thumbr`, `volup`, `voldown`, `ballleft`, `ballright` and `ballmid`. After a headless run, gsgsim prints every watch value, which makes simple assertions possible from a shell script. `tests/replay_check.cmake` shows a complete determinism test, and `tests/lumen_aim.cmake` and `tests/inputlab_diag.cmake` assert on watch values.

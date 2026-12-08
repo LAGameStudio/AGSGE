@@ -37,17 +37,17 @@ static uint64_t g_frame;
 /* ---- raw input + edge builder ------------------------------------------- */
 typedef struct {
     uint32_t held;
-    uint16_t keys;
+    uint16_t keys, aux;
     int32_t dx, dy, paddle;
 } raw_input;
 
 typedef struct {
     uint32_t held;
-    uint16_t keys;
+    uint16_t keys, aux;
     int32_t paddle;
 } prev_input;
 
-static int16_t clamp16(int32_t v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+static int16_t clamp16(int64_t v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
 
 static gsg_input build_input(const raw_input *r, prev_input *p, uint64_t frame)
 {
@@ -60,12 +60,16 @@ static gsg_input build_input(const raw_input *r, prev_input *p, uint64_t frame)
     in.keys_held = r->keys;
     in.keys_pressed = (uint16_t)(r->keys & ~p->keys);
     in.keys_released = (uint16_t)(~r->keys & p->keys);
+    in.aux_held = r->aux;
+    in.aux_pressed = (uint16_t)(r->aux & ~p->aux);
+    in.aux_released = (uint16_t)(~r->aux & p->aux);
     in.trackball_dx = clamp16(r->dx);
     in.trackball_dy = clamp16(r->dy);
     in.paddle = clamp16(r->paddle);
     in.paddle_delta = clamp16(in.paddle - p->paddle);
     p->held = r->held;
     p->keys = r->keys;
+    p->aux = r->aux;
     p->paddle = in.paddle;
     return in;
 }
@@ -76,10 +80,10 @@ static uint32_t button_for_code(int code)
     static int coin = -2;
     if (coin == -2) coin = getenv("GSG_COIN_CODE") ? atoi(getenv("GSG_COIN_CODE")) : -1;
     switch (code) {
-    case KEY_UP: return GSG_BTN_UP;
-    case KEY_DOWN: return GSG_BTN_DOWN;
-    case KEY_LEFT: return GSG_BTN_LEFT;
-    case KEY_RIGHT: return GSG_BTN_RIGHT;
+    case KEY_UP:    case BTN_DPAD_UP:    return GSG_BTN_UP;
+    case KEY_DOWN:  case BTN_DPAD_DOWN:  return GSG_BTN_DOWN;
+    case KEY_LEFT:  case BTN_DPAD_LEFT:  return GSG_BTN_LEFT;
+    case KEY_RIGHT: case BTN_DPAD_RIGHT: return GSG_BTN_RIGHT;
     case BTN_EAST: return GSG_BTN_A;
     case BTN_NORTH: return GSG_BTN_B;
     case BTN_SOUTH: return GSG_BTN_X;
@@ -114,14 +118,33 @@ static uint16_t keypad_for_code(int code)
     return 0;
 }
 
-/* ---- evdev devices -------------------------------------------------------- */
-enum role { ROLE_KEYS, ROLE_TRACKBALL, ROLE_VOLUME, ROLE_PADDLE };
-static const char *role_name[] = {"keys", "trackball", "volume", "paddle"};
+/* Auxiliary inputs (gsg_aux): reported for diagnostics, never game buttons. */
+static uint16_t aux_for_code(int code, bool trackball)
+{
+    switch (code) {
+    case BTN_THUMBL: return GSG_AUX_THUMBL;
+    case BTN_THUMBR: return GSG_AUX_THUMBR;
+    case KEY_VOLUMEDOWN: return GSG_AUX_VOL_DOWN;
+    case KEY_VOLUMEUP: return GSG_AUX_VOL_UP;
+    }
+    if (!trackball) return 0;
+    return code == BTN_LEFT ? GSG_AUX_BALL_LEFT : code == BTN_RIGHT ? GSG_AUX_BALL_RIGHT
+         : code == BTN_MIDDLE ? GSG_AUX_BALL_MIDDLE : 0;
+}
+
+/* ---- evdev devices --------------------------------------------------------
+ * A device with no recognised role stays open, read passively and never
+ * grabbed: its events reach carts only through host->raw_events(), which is
+ * how a diagnostic cart spots an unknown control such as Coin. */
+enum role { ROLE_KEYS = 1, ROLE_TRACKBALL = 2, ROLE_VOLUME = 4, ROLE_PADDLE = 8 };
 
 typedef struct {
     int fd, index;
     char name[128];
-    enum role role;
+    unsigned roles;
+    bool spinner_x, dedicated_trackball, dropped;
+    uint32_t buttons, dpad_hat;
+    uint16_t keypad, aux;
     int paddle_axis, abs_min, abs_max;
 } dev;
 
@@ -140,7 +163,7 @@ static void lower_copy(char *dst, const char *src, size_t n)
 static bool has_role(enum role r)
 {
     for (int i = 0; i < g_ndevs; i++)
-        if (g_devs[i].role == r) return true;
+        if (g_devs[i].roles & r) return true;
     return false;
 }
 
@@ -164,69 +187,188 @@ static void scan_devices(void)
         ioctl(fd, EVIOCGNAME(sizeof d.name - 1), d.name);
         char ln[128];
         lower_copy(ln, d.name, sizeof ln);
-        unsigned long absbits[NBITS(ABS_CNT)];
-        memset(absbits, 0, sizeof absbits);
+        unsigned long absbits[NBITS(ABS_CNT)] = {0}, relbits[NBITS(REL_CNT)] = {0};
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absbits), absbits);
+        ioctl(fd, EVIOCGBIT(EV_REL, sizeof relbits), relbits);
+        struct input_id id = {0};
+        ioctl(fd, EVIOCGID, &id);
+        bool built_in_keys = strcmp(ln, "agpio-keys") == 0;
+        bool named_paddle = strstr(ln, "paddle") || strstr(ln, "knob") ||
+                            strstr(ln, "spinner") || strstr(ln, "dial");
         bool forced = forced_paddle && (strstr(d.name, forced_paddle) || strcmp(path, forced_paddle) == 0);
-        int role = -1;
-        if (forced || strstr(ln, "paddle") || strstr(ln, "knob") || strstr(ln, "spinner") || strstr(ln, "dial")) {
-            role = ROLE_PADDLE;
+        d.dedicated_trackball = (strstr(ln, "track") && strstr(ln, "ball")) ||
+                               (id.bustype == BUS_USB && id.vendor == 0xff11 && id.product == 0xfe01);
+        bool litestar_ball = strstr(ln, "litestar") && test_bit(REL_Z, relbits) && test_bit(REL_RX, relbits);
+        if (built_in_keys || strstr(ln, "gamepad")) d.roles |= ROLE_KEYS;
+        if (d.dedicated_trackball || litestar_ball) d.roles |= ROLE_TRACKBALL;
+        if (strcmp(ln, "zadc-keys") == 0) d.roles |= ROLE_VOLUME;
+        if (forced || named_paddle) {
             int axis = forced_axis ? atoi(forced_axis) : -1;
             for (int a = 0; axis < 0 && a < ABS_CNT; a++)
                 if (test_bit(a, absbits)) axis = a;
-            if (axis >= 0) {
-                struct input_absinfo ai;
-                if (ioctl(fd, EVIOCGABS(axis), &ai) == 0) { d.abs_min = ai.minimum; d.abs_max = ai.maximum; }
+            struct input_absinfo ai;
+            if (axis >= 0 && axis < ABS_CNT && ioctl(fd, EVIOCGABS(axis), &ai) == 0 && ai.maximum > ai.minimum) {
+                d.abs_min = ai.minimum;
+                d.abs_max = ai.maximum;
                 d.paddle_axis = axis;
+                d.roles |= ROLE_PADDLE;
             }
-        } else if (strcmp(ln, "agpio-keys") == 0 || strstr(ln, "gamepad")) role = ROLE_KEYS;
-        else if (strstr(ln, "track") && strstr(ln, "ball")) {
-            role = ROLE_TRACKBALL;
-            ioctl(fd, EVIOCGRAB, 1);   /* keep firmware SDL from turning it into a cursor */
-        } else if (strcmp(ln, "zadc-keys") == 0) role = ROLE_VOLUME;
-        if (role < 0) { close(fd); continue; }
-        d.role = (enum role)role;
-        fprintf(stderr, "gsgrun: %s '%s' as %s\n", path, d.name, role_name[role]);
+        }
+        d.spinner_x = d.paddle_axis < 0 && test_bit(REL_X, relbits) &&
+                      (built_in_keys || forced || named_paddle);
+        /* Keep generic wheel support on controllers, but ignore wheels on the trackball. */
+        if (d.spinner_x || (!(d.roles & ROLE_TRACKBALL) && (d.roles || forced || named_paddle) &&
+            (test_bit(REL_DIAL, relbits) || test_bit(REL_WHEEL, relbits) || test_bit(REL_HWHEEL, relbits))))
+            d.roles |= ROLE_PADDLE;
+        if (!d.roles) {
+            unsigned long evbits[NBITS(EV_CNT)] = {0};
+            ioctl(fd, EVIOCGBIT(0, sizeof evbits), evbits);
+            if (!test_bit(EV_KEY, evbits) && !test_bit(EV_REL, evbits) && !test_bit(EV_ABS, evbits)) {
+                close(fd);
+                continue;
+            }
+        }
+        /* The LiteStar trackball shares a device with its controller and keypad. */
+        if (d.dedicated_trackball) ioctl(fd, EVIOCGRAB, 1);
+        fprintf(stderr, "gsgrun: %s '%s'%s%s%s%s%s\n", path, d.name,
+                d.roles & ROLE_KEYS ? " keys" : "", d.roles & ROLE_TRACKBALL ? " trackball" : "",
+                d.roles & ROLE_VOLUME ? " volume" : "", d.roles & ROLE_PADDLE ? " paddle" : "",
+                d.roles ? "" : " (unrecognised: raw events only)");
         g_devs[g_ndevs++] = d;
     }
 }
 
-static void handle_event(const dev *d, const struct input_event *ev, raw_input *raw)
+/* Raw event log for host->raw_events(): collected during poll, handed to
+ * the cart for exactly one frame. */
+#define MAX_RAW 512
+static gsg_raw_event g_raw[MAX_RAW], g_raw_out[MAX_RAW];
+static int g_nraw, g_nraw_out, g_raw_dropped;
+
+static uint8_t raw_source(const dev *d)
+{
+    if (d->roles & ROLE_KEYS) return GSG_RAW_SRC_KEYS;
+    if (d->roles & ROLE_TRACKBALL) return GSG_RAW_SRC_TRACKBALL;
+    if (d->roles & ROLE_VOLUME) return GSG_RAW_SRC_VOLUME;
+    if (d->roles & ROLE_PADDLE) return GSG_RAW_SRC_PADDLE;
+    return GSG_RAW_SRC_OTHER;
+}
+
+static void note_raw(const dev *d, const struct input_event *ev, bool mapped)
+{
+    if (g_nraw >= MAX_RAW) { g_raw_dropped++; return; }
+    gsg_raw_event *r = &g_raw[g_nraw++];
+    r->time_us = (uint32_t)((uint64_t)ev->time.tv_sec * 1000000u + (uint64_t)ev->time.tv_usec);
+    r->type = ev->type;
+    r->code = ev->code;
+    r->value = ev->value;
+    r->device = (uint16_t)d->index;
+    r->source = raw_source(d);
+    r->flags = mapped ? GSG_RAW_MAPPED : 0;
+}
+
+/* Applies one event to device state; returns true if it feeds gsg_input. */
+static bool translate_event(dev *d, const struct input_event *ev, raw_input *raw)
 {
     if (ev->type == EV_KEY) {
         bool down = ev->value != 0;
+        if (ev->value == 2) return false;   /* autorepeat */
+        uint16_t a = aux_for_code(ev->code, (d->roles & ROLE_TRACKBALL) != 0);
         if (ev->code == KEY_VOLUMEUP || ev->code == KEY_VOLUMEDOWN) {
             if (ev->value == 1) g_volume_delta += ev->code == KEY_VOLUMEUP ? 1 : -1;
-            return;   /* never game input: firmware remaps them in game mode */
+            /* Aux only, never game buttons: firmware remaps them in game mode. */
+            d->aux = (uint16_t)(down ? d->aux | a : d->aux & ~a);
+            return true;
         }
-        if (d->role == ROLE_VOLUME) return;
+        if (d->roles & ROLE_VOLUME) return false;
+        if (!d->roles) {   /* unrecognised device: only an explicitly configured coin code */
+            uint32_t c = button_for_code(ev->code) & GSG_BTN_COIN;
+            if (c) d->buttons = down ? d->buttons | c : d->buttons & ~c;
+            return c != 0;
+        }
+        if (a) d->aux = (uint16_t)(down ? d->aux | a : d->aux & ~a);
         uint32_t b = button_for_code(ev->code);
-        if (b) { raw->held = down ? raw->held | b : raw->held & ~b; return; }
+        if ((d->roles & ROLE_TRACKBALL) && ev->code == BTN_LEFT) b = GSG_BTN_A;
+        if (b) { d->buttons = down ? d->buttons | b : d->buttons & ~b; return true; }
         uint16_t k = keypad_for_code(ev->code);
-        if (k) { raw->keys = (uint16_t)(down ? raw->keys | k : raw->keys & ~k); return; }
-        if (d->role == ROLE_TRACKBALL && ev->code == BTN_LEFT)
-            raw->held = down ? raw->held | GSG_BTN_A : raw->held & ~(uint32_t)GSG_BTN_A;
+        if (k) { d->keypad = (uint16_t)(down ? d->keypad | k : d->keypad & ~k); return true; }
+        return a != 0;
     } else if (ev->type == EV_REL) {
-        if (d->role == ROLE_TRACKBALL) {
-            /* Community ports observed REL_Z / REL_RX on this trackball; accept X/Y too. */
-            if (ev->code == REL_X || ev->code == REL_Z) raw->dx += ev->value;
-            else if (ev->code == REL_Y || ev->code == REL_RX) raw->dy += ev->value;
-        } else if (ev->code == REL_DIAL || ev->code == REL_WHEEL || ev->code == REL_HWHEEL) {
-            raw->paddle += ev->value * 512;   /* spinner-style paddle */
+        if (d->roles & ROLE_TRACKBALL) {
+            bool x = ev->code == REL_Z || (d->dedicated_trackball && ev->code == REL_X);
+            bool y = ev->code == REL_RX || (d->dedicated_trackball && ev->code == REL_Y);
+            if (x) raw->dx += ev->value;
+            if (y) raw->dy += ev->value;
+            return x || y;
+        } else if ((d->roles & ROLE_PADDLE) && ((ev->code == REL_X && d->spinner_x) ||
+                   ev->code == REL_DIAL || ev->code == REL_WHEEL || ev->code == REL_HWHEEL)) {
+            /* Saturate on each update so reversing at the end responds immediately. */
+            raw->paddle = clamp16(raw->paddle + (int64_t)ev->value * 512);
+            return true;
         }
-    } else if (ev->type == EV_ABS && d->role == ROLE_PADDLE && ev->code == d->paddle_axis) {
-        int range = d->abs_max - d->abs_min;
-        if (range > 0) raw->paddle = (int32_t)((int64_t)(ev->value - d->abs_min) * 65535 / range - 32768);
+    } else if (ev->type == EV_ABS && d->roles) {
+        if (ev->code == d->paddle_axis) {
+            int64_t range = (int64_t)d->abs_max - d->abs_min;
+            raw->paddle = clamp16(((int64_t)ev->value - d->abs_min) * 65535 / range - 32768);
+            return true;
+        } else if ((d->roles & ROLE_KEYS) && ev->code == ABS_HAT0X) {
+            d->dpad_hat &= ~(uint32_t)(GSG_BTN_LEFT | GSG_BTN_RIGHT);
+            d->dpad_hat |= ev->value < 0 ? GSG_BTN_LEFT : ev->value > 0 ? GSG_BTN_RIGHT : 0;
+            return true;
+        } else if ((d->roles & ROLE_KEYS) && ev->code == ABS_HAT0Y) {
+            d->dpad_hat &= ~(uint32_t)(GSG_BTN_UP | GSG_BTN_DOWN);
+            d->dpad_hat |= ev->value < 0 ? GSG_BTN_UP : ev->value > 0 ? GSG_BTN_DOWN : 0;
+            return true;
+        }
     }
+    return false;
+}
+
+static void handle_event(dev *d, const struct input_event *ev, raw_input *raw)
+{
+    if (ev->type == EV_SYN && ev->code == SYN_DROPPED) {
+        d->dropped = true;
+        d->buttons = d->dpad_hat = d->keypad = d->aux = 0;
+        return;
+    }
+    if (d->dropped) {
+        if (ev->type == EV_SYN && ev->code == SYN_REPORT) d->dropped = false;
+        return;
+    }
+    if (ev->type == EV_SYN || ev->type == EV_MSC) return;
+    note_raw(d, ev, translate_event(d, ev, raw));
+}
+
+static int cb_raw_events(const gsg_raw_event **events)
+{
+    if (events) *events = g_nraw_out ? g_raw_out : NULL;
+    return g_nraw_out;
+}
+
+static const char *cb_raw_device_name(int device)
+{
+    for (int i = 0; i < g_ndevs; i++)
+        if (g_devs[i].index == device) return g_devs[i].name;
+    return NULL;
 }
 
 static void poll_devices(raw_input *raw)
 {
+    raw->held = 0;
+    raw->keys = 0;
+    raw->aux = 0;
     for (int i = 0; i < g_ndevs; i++) {
+        dev *d = &g_devs[i];
         struct input_event ev;
         ssize_t n;
-        while ((n = read(g_devs[i].fd, &ev, sizeof ev)) == (ssize_t)sizeof ev) handle_event(&g_devs[i], &ev, raw);
-        if (n < 0 && errno == ENODEV) { close(g_devs[i].fd); g_devs[i].fd = -1; }
+        while ((n = read(d->fd, &ev, sizeof ev)) == (ssize_t)sizeof ev) handle_event(d, &ev, raw);
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            close(d->fd);
+            d->fd = -1;
+            continue;
+        }
+        raw->held |= d->buttons | d->dpad_hat;
+        raw->keys |= d->keypad;
+        raw->aux |= d->aux;
     }
     int w = 0;
     for (int i = 0; i < g_ndevs; i++)
@@ -236,9 +378,42 @@ static void poll_devices(raw_input *raw)
 
 /* ---- LEDs: logical id -> /sys/class/leds/<name>/brightness ---------------- */
 #define MAX_LED_PATHS 4
+static const char trackball_led[] = "/sys/class/leds/key_led13/brightness";
 static char g_led_paths[GSG_LED_COUNT][MAX_LED_PATHS][160];
 static int g_led_npaths[GSG_LED_COUNT];
 static int g_led_cur[GSG_LED_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1};
+static int saved_trackball_brightness = -1;
+
+static bool write_brightness(const char *path, unsigned brightness)
+{
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[8];
+    int len = snprintf(buf, sizeof buf, "%u\n", brightness);
+    bool ok = write(fd, buf, (size_t)len) == len;
+    close(fd);
+    return ok;
+}
+
+static void restore_trackball_power(void)
+{
+    if (saved_trackball_brightness >= 0)
+        write_brightness(trackball_led, (unsigned)saved_trackball_brightness);
+}
+
+static void enable_trackball_power(void)
+{
+    /* On the Go this LED gates power to the internal USB trackball. */
+    if (access("/sys/devices/platform/usb_control/key_mode", F_OK) != 0) return;
+    FILE *f = fopen(trackball_led, "r");
+    if (!f) return;
+    int brightness;
+    bool valid = fscanf(f, "%d", &brightness) == 1 && brightness >= 0 && brightness <= 255;
+    fclose(f);
+    if (!valid || atexit(restore_trackball_power) != 0) return;
+    if (brightness != 0 || write_brightness(trackball_led, 60))
+        saved_trackball_brightness = brightness;
+}
 
 static void leds_load(const char *path)
 {
@@ -261,12 +436,11 @@ static void cb_led(int led, uint8_t v)
     if (led < 0 || led >= GSG_LED_COUNT || g_led_cur[led] == v) return;
     g_led_cur[led] = v;
     for (int i = 0; i < g_led_npaths[led]; i++) {
-        int fd = open(g_led_paths[led][i], O_WRONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        char buf[8];
-        int n = snprintf(buf, sizeof buf, "%u", v);
-        if (write(fd, buf, (size_t)n) < 0) {}
-        close(fd);
+        const char *path = g_led_paths[led][i];
+        unsigned value = v;
+        if (!value && saved_trackball_brightness >= 0 && strcmp(path, trackball_led) == 0)
+            value = 1;  /* dim the ring without disconnecting the trackball */
+        write_brightness(path, value);
     }
 }
 
@@ -296,6 +470,8 @@ static void cb_marker(const char *l) { fprintf(stderr, "[%6llu] marker: %s\n", (
 static int probe(int seconds)
 {
     int fds[32], nfd = 0;
+    enable_trackball_power();
+    if (saved_trackball_brightness == 0) usleep(500000);   /* USB enumeration */
     printf("== input devices ==\n");
     for (int i = 0; i < 32; i++) {
         char path[64];
@@ -332,6 +508,10 @@ static int probe(int seconds)
             if (e->d_name[0] == '.') continue;
             char p[300];
             snprintf(p, sizeof p, "/sys/class/leds/%s/brightness", e->d_name);
+            if (saved_trackball_brightness >= 0 && strcmp(p, trackball_led) == 0) {
+                printf("  %s (kept on for trackball input)\n", e->d_name);
+                continue;
+            }
             int fd = open(p, O_WRONLY | O_CLOEXEC);
             if (fd < 0) { printf("  %s (not writable)\n", e->d_name); continue; }
             printf("  %s\n", e->d_name);
@@ -414,6 +594,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    enable_trackball_power();
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
     SDL_ShowCursor(SDL_DISABLE);
@@ -451,9 +632,13 @@ int main(int argc, char **argv)
     host.breakpoint = cb_break;
     host.marker = cb_marker;
     host.data_dir = data_dir;
+    host.raw_events = cb_raw_events;
+    host.raw_device_name = cb_raw_device_name;
 
     scan_devices();
-    if (!has_role(ROLE_KEYS)) fprintf(stderr, "gsgrun: no agpio-keys device; using SDL keyboard fallback\n");
+    if (!has_role(ROLE_KEYS)) fprintf(stderr, "gsgrun: no controller found; using SDL keyboard fallback\n");
+    if (!has_role(ROLE_TRACKBALL))
+        fprintf(stderr, "gsgrun: no trackball device found; will keep scanning\n");
     if (!has_role(ROLE_PADDLE))
         fprintf(stderr, "gsgrun: paddle device not identified; run 'gsgrun --probe' and set GSG_PADDLE_DEVICE\n");
 
@@ -495,6 +680,13 @@ int main(int argc, char **argv)
         fr.held |= kb_held;
         gsg_input in = build_input(&fr, &prev, g_frame);
         raw.dx = raw.dy = 0;
+        memcpy(g_raw_out, g_raw, (size_t)g_nraw * sizeof g_raw[0]);
+        g_nraw_out = g_nraw;
+        g_nraw = 0;
+        if (g_raw_dropped) {
+            fprintf(stderr, "gsgrun: raw event log full, dropped %d events\n", g_raw_dropped);
+            g_raw_dropped = 0;
+        }
 
         /* Hold HOME one second to exit; a tap still reaches the cart. */
         if (in.held & GSG_BTN_HOME) {

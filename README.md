@@ -39,7 +39,8 @@ A homebrew author needs the device's *contract* instead: its screen, controls, l
 | **libretro host** | Runs the same kind of cores firmware uses, with device controls mapped in, so Atari 2600, 5200 and 7800 homebrew can be tested with paddle and keypad. |
 | **gsgrun** | Device runner for ARMv7 Linux. Reads device input codes directly, drives SmartGlow lights, and offers a probe mode for mapping controls nobody has documented yet. |
 | **Device toolchain** | `tools/build-device.sh` links against glibc 2.23 so binaries start on firmware that ships glibc 2.24. |
-| **Lumen** | A complete demo game in which paddle turns a shield, trackball aims, A fires and keypad keys trigger area attacks. |
+| **Lumen** | A complete demo game in which paddle (or L1/R1) turns a shield, trackball (or D-pad) aims, A fires and keypad keys trigger area attacks. |
+| **Input Lab** | A controller diagnostic cart. It shows every control's live state, counts presses, catches chatter, switch bounce, stuck keys and spinner glitches, logs raw hardware codes, tests SmartGlow lights and saves a report. |
 | **Apolune 1K GSG** | A single-player port of Apolune 1K, a procedural evolutionary shoot-em-up with 100 echelons, 45 guns and 31 locales. See [examples/apolune1k_gsg](examples/apolune1k_gsg/README.md). |
 | **Tests** | `ctest` builds a libretro test core and proves that a replay matches its live run byte for byte. |
 
@@ -83,6 +84,7 @@ Drag another cart or a `.gsgrec` recording onto the window to load it. `gsgsim -
 | Paddle | `,` and `.` | mouse wheel, drag knob, left stick |
 | Trackball | none | middle-click captures mouse (Esc releases), drag ball, right stick |
 | Volume | `-` and `=` | none |
+| Thumb L, Thumb R | F, G | none |
 
 Every control on the skin also responds to a click, so a laptop without a numpad can still press `#`.
 
@@ -180,7 +182,7 @@ GameStation Go stands apart because of its controls. Games that use them well fe
 | D-pad, ABXY, shoulders | `in->held`, `in->pressed`, `in->released` with `GSG_BTN_*` | Use `pressed` for single actions such as fire or jump, and `held` for movement. |
 | SmartGlow lights | `host->led_set(GSG_LED_KEYPAD, 255)` | Light only controls a screen uses. Dim everything else, so players see at a glance what to touch. |
 
-Paddle and Coin have not been confirmed on hardware yet, so always offer a second way to do whatever they do. Lumen, for example, also turns its shield with D-pad and shoulders.
+The built-in spinner on GameStation Go updates the paddle position. Lumen also turns its shield with the D-pad and shoulders. Coin support is still unconfirmed.
 
 Screen and performance budget:
 
@@ -204,6 +206,7 @@ Screen and performance budget:
 - `templates/starter/`: smallest complete game, about 100 lines
 - `examples/hello/hello.c`: input, audio, lights and watches in one screen
 - `examples/lumen/lumen.c`: full game with paddle, trackball, keypad, particles, synthesized sound, waves and a control-test overlay (press Select)
+- `examples/inputlab/inputlab.c`: controller diagnostic with raw input events, fault detection, light test and a saved report ([docs/INPUTLAB.md](docs/INPUTLAB.md))
 - `examples/apolune1k_gsg/`: larger multi-file game, a port of Apolune 1K, with procedural hulls, synthesized music and a saved leaderboard
 
 [docs/SDK.md](docs/SDK.md) documents every field and function.
@@ -226,6 +229,8 @@ tools/build-device.sh out examples/lumen/lumen.c
 
 That command builds `gsgrun` and `lumen.so` for ARMv7 hard-float, with launcher scripts and a light-mapping file. Copy `out/` to `/sdcard/bin/lumen/` on a device running community custom firmware, then run `run-lumen.sh`. Hold Home for one second to exit.
 
+To test a unit's controls, build Input Lab the same way with `examples/inputlab/inputlab.c`. [docs/INPUTLAB.md](docs/INPUTLAB.md) explains each measurement, and [docs/INPUTLAB-CHECKLIST.md](docs/INPUTLAB-CHECKLIST.md) is a form for an owner to verify it against real hardware.
+
 [docs/DEVICE.md](docs/DEVICE.md) explains prerequisites, deployment, probing for undocumented controls and troubleshooting.
 
 ## Run Atari ROMs through libretro cores
@@ -246,8 +251,9 @@ Version 0.1.0.
 | Linux build and tests | Passing |
 | Windows build (MinGW-w64) | Compiles cleanly; needs a first run on real Windows |
 | Visual Studio and Clang builds | Expected to work, not yet tried |
-| Device binaries | Build and run under emulated ARM with device-era glibc; not yet run on hardware |
-| Paddle, Coin, light mapping on hardware | Unconfirmed; `gsgrun --probe` gathers what is needed |
+| Device binaries | Lumen runs on GameStation Go with community firmware |
+| Device controls | Built-in trackball, spinner and D-pad supported. Coin and remaining light mappings can be probed with the cart launcher's `--probe` option or Input Lab. |
+| Input Lab on hardware | Builds for device; awaiting an owner's run of [INPUTLAB-CHECKLIST.md](docs/INPUTLAB-CHECKLIST.md) |
 
 Reports from real hardware are the most valuable contribution right now. Please open an issue with `gsgrun --probe` output.
 
@@ -258,12 +264,12 @@ include/gsg/      gsg.h (cart interface), gfx.h (drawing), font8x8.inc
 src/sim/          gsgsim: cart and libretro machines, device skin, debugger
 src/device/       gsgrun for ARMv7 Linux
 src/common/       shared platform helpers
-examples/         hello (feature tour), lumen (demo game), apolune1k_gsg (shoot-em-up port)
+examples/         hello (feature tour), lumen (demo game), inputlab (controller diagnostic), apolune1k_gsg (shoot-em-up port)
 templates/        starter project for your own game
-tests/            libretro test core, replay determinism check
+tests/            libretro test core, replay determinism, Lumen aim and Input Lab checks
 tools/            build-device.sh, make-sysroot.sh, gsg-leds.txt
 cmake/            AGSGECart.cmake (gsg_add_cart), MinGW-w64 cross toolchain
-docs/             HARDWARE.md, SDK.md, DEVICE.md
+docs/             HARDWARE.md, SDK.md, DEVICE.md, INPUTLAB.md, INPUTLAB-CHECKLIST.md
 ```
 
 ## License

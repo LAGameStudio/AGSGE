@@ -1,8 +1,8 @@
 /* lumen.c - "Lumen", a demo game built for GameStation Go's odd controls.
  *
  * Guard a light core from inbound shards.
- *   Paddle (or D-pad left/right, L1/R1)  rotates a shield arc around core
- *   Trackball                            aims a reticle
+ *   Paddle (or L1/R1)                    rotates a shield arc around core
+ *   Trackball or D-pad                   aims a reticle anywhere on screen
  *   A or B                               fires a pulse that bursts at reticle
  *   Keypad 1-9                           spends full charge on a nova in matching screen sector
  *   Start                                start / pause      Select  control test overlay
@@ -42,6 +42,7 @@ typedef struct state {
     float shield_offset;       /* added to paddle angle */
     float shield_angle;
     float aim_x, aim_y;
+    int32_t aim_hold;          /* frames D-pad has been held, for acceleration */
     int32_t spawn_timer, wave_left, flash, shake, nova_sector, nova_t;
     int32_t show_test;
     shard shards[MAX_SHARDS];
@@ -149,6 +150,8 @@ static void watches(const gsg_host *h)
     GSG_WATCH(h, state, health, GSG_WATCH_I32);
     GSG_WATCH(h, state, charge, GSG_WATCH_F32);
     GSG_WATCH(h, state, shield_angle, GSG_WATCH_F32);
+    GSG_WATCH(h, state, aim_x, GSG_WATCH_F32);
+    GSG_WATCH(h, state, aim_y, GSG_WATCH_F32);
     GSG_WATCH(h, state, rng, GSG_WATCH_HEX32);
 }
 
@@ -166,7 +169,7 @@ static void init(const gsg_host *h, void *mem)
     s->nova_sector = -1;
     watches(h);
     lights(h, s);
-    h->log("Lumen: paddle shields, trackball aims, A fires, keypad novas");
+    h->log("Lumen: paddle or L1/R1 shields, trackball or D-pad aims, A fires, keypad novas");
 }
 
 static void reload(const gsg_host *h, void *mem)
@@ -202,16 +205,28 @@ static void update(const gsg_host *h, state *s, const gsg_input *in)
     }
     if (s->mode == MODE_PAUSE) return;
 
-    /* Shield: paddle is absolute, D-pad / shoulders nudge an offset. */
-    if (in->held & (GSG_BTN_LEFT | GSG_BTN_L1)) s->shield_offset -= 0.07f;
-    if (in->held & (GSG_BTN_RIGHT | GSG_BTN_R1)) s->shield_offset += 0.07f;
+    /* Shield: paddle is absolute, shoulders nudge an offset. */
+    if (in->held & GSG_BTN_L1) s->shield_offset -= 0.07f;
+    if (in->held & GSG_BTN_R1) s->shield_offset += 0.07f;
     s->shield_angle = wrap_angle((float)in->paddle / 32768.f * PI_F + s->shield_offset);
 
-    /* Aim */
+    /* Aim: trackball moves the reticle directly; D-pad steers it in eight
+     * directions, starting slow for precision and speeding up while held. */
     s->aim_x += in->trackball_dx * 1.2f;
     s->aim_y += in->trackball_dy * 1.2f;
-    if (in->held & GSG_BTN_UP) s->aim_y -= 5;
-    if (in->held & GSG_BTN_DOWN) s->aim_y += 5;
+    {
+        int dx = ((in->held & GSG_BTN_RIGHT) != 0) - ((in->held & GSG_BTN_LEFT) != 0);
+        int dy = ((in->held & GSG_BTN_DOWN) != 0) - ((in->held & GSG_BTN_UP) != 0);
+        if (dx || dy) {
+            float speed = 4.f + (s->aim_hold < 20 ? (float)s->aim_hold : 20.f) * 0.4f;   /* 4..12 px/frame */
+            if (dx && dy) speed *= 0.7071f;
+            s->aim_x += dx * speed;
+            s->aim_y += dy * speed;
+            s->aim_hold++;
+        } else {
+            s->aim_hold = 0;
+        }
+    }
     if (s->aim_x < 8) s->aim_x = 8;
     if (s->aim_x > GSG_SCREEN_W - 8) s->aim_x = GSG_SCREEN_W - 8;
     if (s->aim_y < 8) s->aim_y = 8;
@@ -452,8 +467,10 @@ static void render(const gsg_host *h, const state *s, const gsg_input *in)
     if (s->mode == MODE_TITLE) {
         const char *t = "LUMEN";
         gsgfx_text(&g, CORE_X - gsgfx_text_width(t, 10) / 2, 120, 10, gsg_rgb(200, 240, 255), t);
-        const char *l1 = "PADDLE SHIELDS   TRACKBALL AIMS   A FIRES   KEYPAD NOVAS";
-        gsgfx_text(&g, CORE_X - gsgfx_text_width(l1, 2) / 2, 430, 2, gsg_rgb(140, 170, 210), l1);
+        const char *l1 = "PADDLE OR L1 R1 TURNS SHIELD   TRACKBALL OR D-PAD AIMS";
+        const char *l1b = "A FIRES   KEYPAD 1-9 NOVAS";
+        gsgfx_text(&g, CORE_X - gsgfx_text_width(l1, 2) / 2, 412, 2, gsg_rgb(140, 170, 210), l1);
+        gsgfx_text(&g, CORE_X - gsgfx_text_width(l1b, 2) / 2, 440, 2, gsg_rgb(140, 170, 210), l1b);
         if ((in->frame / 30) % 2) {
             const char *l2 = "PRESS START";
             gsgfx_text(&g, CORE_X - gsgfx_text_width(l2, 3) / 2, 480, 3, gsg_rgb(255, 230, 140), l2);

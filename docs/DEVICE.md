@@ -1,6 +1,6 @@
 # Running carts on GameStation Go
 
-**Status:** gsgrun and both example carts build for device and pass an emulated ARM run against glibc 2.23, but nobody has run them on real hardware yet. Expect a first session of probing and small fixes. Please report what works.
+**Status:** Lumen has been built for ARM and run on a GameStation Go with community firmware and the community frontend.
 
 ## Prerequisites
 
@@ -39,24 +39,27 @@ Start it over SSH with `/sdcard/bin/lumen/run-lumen.sh`, or hook `run-lumen.sh` 
 
 Hold Home for one second to exit.
 
+The generated launch script selects firmware key mode 25 for the built-in spinner and restores the previous mode when it exits. Set `GSG_KEY_MODE=keep` to use the launcher's current mode, or set it to a different mode number for a custom setup.
+
 ## Probe unconfirmed controls
 
 ```
-/sdcard/bin/lumen/gsgrun --probe 30
+/sdcard/bin/lumen/run-lumen.sh --probe 30
 ```
 
 Probe mode does three things:
 
 1. Lists every input device with name, event types and axis ranges.
-2. Lights each `/sys/class/leds` entry for 0.7 seconds while printing its name, so you can see which control glows.
-3. Prints every input event for 30 seconds while you move paddle, roll trackball and press coin.
+2. Lights each `/sys/class/leds` entry for 0.7 seconds while printing its name. The trackball light stays on to power the USB device.
+3. Prints every input event for 30 seconds while you turn the spinner, roll the trackball and press buttons.
 
 Then configure gsgrun:
 
 | Setting | How |
 |---|---|
-| Paddle on an absolute axis | `GSG_PADDLE_DEVICE="<device name>"` and `GSG_PADDLE_AXIS=<abs code>` in `run-<cart>.sh` |
-| Paddle on a relative wheel or dial | detected automatically from `REL_DIAL` or `REL_WHEEL` on any non-trackball device |
+| Built-in spinner | Detected automatically on `agpio-keys` as `REL_X` in mode 25 |
+| External paddle on an absolute axis | `GSG_PADDLE_DEVICE="<device name>"` and `GSG_PADDLE_AXIS=<abs code>` in `run-<cart>.sh` |
+| External controller wheel or dial | Detected from `REL_DIAL`, `REL_WHEEL` or `REL_HWHEEL` on a recognized controller |
 | Coin button | `GSG_COIN_CODE=<key code>` |
 | SmartGlow | edit `gsg-leds.txt`, one `<light> <led name>` pair per line |
 
@@ -64,7 +67,11 @@ Please send probe output back so AGSGE can ship verified defaults.
 
 ## How gsgrun reads input
 
-gsgrun opens `/dev/input/event*` directly and identifies devices by name: `agpio-keys` for buttons and keypad, any name containing "track" and "ball" for trackball, `zadc-keys` for volume. It grabs trackball exclusively so firmware SDL does not move a cursor. It ignores volume keys as game input and passes them to `amixer` instead, because firmware remaps them in game mode. It rescans devices every two seconds, which picks up a wireless gamepad after pairing.
+gsgrun reads buttons, keypad and spinner from `agpio-keys` through evdev. It accepts D-pad key codes and hat axes, and merges held inputs from each controller. It opens the built-in XC Track Ball exclusively and reads the wireless LiteStar trackball axes without taking over the receiver. It passes volume keys to `amixer` and rescans every two seconds for devices that appear after startup.
+
+gsgrun also opens input devices it does not recognise, reading them passively without a grab. Their events reach carts only through `host->raw_events()`, which lets [Input Lab](INPUTLAB.md) show the code of an undocumented control such as Coin.
+
+On the Go, brightness on `key_led13` also powers the built-in USB trackball. gsgrun keeps the light at a nonzero level while the cart runs and restores the previous brightness when it exits. A request to turn this light off dims it during gameplay.
 
 ## Troubleshooting
 
@@ -73,5 +80,6 @@ gsgrun opens `/dev/input/event*` directly and identifies devices by name: `agpio
 | `GLIBC_2.xx not found` | Binary built without `build-device.sh`; rebuild with it |
 | `libSDL2-2.0.so.0: cannot open shared object` | Firmware keeps SDL elsewhere; add its folder to `LD_LIBRARY_PATH` in `run-<cart>.sh` |
 | Black screen, input works | Another process holds DRM; quit launcher first, or start from SSH after stopping it |
-| No paddle response | Run probe mode and set `GSG_PADDLE_DEVICE` |
+| No spinner response | Use the generated launcher with the default key mode and check for `agpio-keys` and `rel0` in probe output |
+| No trackball response | Check for `XC Track Ball` in probe output and confirm the trackball ring lights up |
 | Picture on TV but not panel, or reverse | gsgrun uses SDL's default display; see HDMI notes in [jtek port docs](https://github.com/EnsignRutherford/JTEKWar-AGSG) |
