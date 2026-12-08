@@ -51,6 +51,7 @@ void usage()
         "  --ui-shot FILE       save whole window as BMP when quitting\n"
         "  --export-go          rebuild the cart's C source as a GameStation Go device cart in\n"
         "                       DATA/go/<cart>/ (WSL2 on Windows, arm-linux-gnueabihf-gcc elsewhere)\n"
+        "  --export-to DIR      with --export-go: copy the result to DIR/<cart>/ (e.g. SD card bin folder)\n"
         "  --export-plan        show which sources --export-go would build, then exit\n"
         "  --keys               print host key bindings\n"
         "\nRight-click the simulator for its menu: load a cart, switch carts, Export for Go.\n",
@@ -160,6 +161,7 @@ struct Options {
     long headless = -1;
     bool screen_only = false, inspector = false;
     bool export_go = false, export_plan = false;
+    std::string export_to;
 };
 
 bool parse_args(int argc, char **argv, Options &o)
@@ -192,6 +194,7 @@ bool parse_args(int argc, char **argv, Options &o)
         else if (a == "--inspector") o.inspector = true;
         else if (a == "--export-go") o.export_go = true;
         else if (a == "--export-plan") o.export_plan = true;
+        else if (a == "--export-to") { if (!next(o.export_to)) return false; o.export_go = true; }
         else if (a == "--opt") {
             std::string kv;
             if (!next(kv)) return false;
@@ -328,6 +331,8 @@ private:
     bool load_path(const std::string &path);
     void begin_export();
     void pick_export_source(const std::string &message);
+    void choose_export_destination(const ExportPlan &plan);
+    void start_export(const ExportPlan &plan);
     void poll_export();
     void error_box(const std::string &title, const std::string &text);
     void draw_export_badge(float sx, float sy);
@@ -387,7 +392,8 @@ private:
     ContextMenu menu_;
     PathPrompt prompt_;
     NoticeDialog notice_;
-    enum class PromptFor { Cart, Source } prompt_for_ = PromptFor::Cart;
+    enum class PromptFor { Cart, Source, ExportDir } prompt_for_ = PromptFor::Cart;
+    ExportPlan pending_export_;
     ExportJob export_;
     std::string export_line_, last_export_dir_;
     float mouse_x_ = 0, mouse_y_ = 0;
@@ -488,6 +494,15 @@ void App::handle_event(const SDL_Event &e)
         if (r == 1) {
             std::string path = prompt_.text();
             if (prompt_for_ == PromptFor::Cart) load_path(path);
+            else if (prompt_for_ == PromptFor::ExportDir) {
+                if (!make_dirs(path)) status("cannot use folder " + path, 4000, 2);
+                else {
+                    ExportPlan p = pending_export_;
+                    remember_export_parent(opt_.data_dir, path);
+                    deliver_to(p, path);
+                    start_export(p);
+                }
+            }
             else if (!file_exists(path)) status("not found: " + path, 4000, 1);
             else if (write_sidecar(opt_.content, opt_.data_dir, path).empty()) status("cannot save source map", 4000, 2);
             else begin_export();
@@ -826,8 +841,8 @@ void App::open_menu(float x, float y)
          is_cart && same_file(diag, opt_.content));
     item(kLumen, "Lumen", lumen.empty() ? "not found" : "demo", !lumen.empty(), is_cart && same_file(lumen, opt_.content));
     sep();
-    if (export_.running()) item(kExport, "Export for Go", "building...", false);
-    else item(kExport, "Export for Go", is_cart ? "WSL2" : "carts only", is_cart);
+    if (export_.running()) item(kExport, "Export for Go...", "building...", false);
+    else item(kExport, "Export for Go...", is_cart ? "WSL2" : "carts only", is_cart);
 #ifndef _WIN32
     items.back().hint = is_cart ? "ARM gcc" : "carts only";
 #endif
@@ -917,11 +932,53 @@ void App::begin_export()
         else error_box("Export for Go", msg);
         return;
     }
+    choose_export_destination(plan);
+}
+
+// Ask before building: default folder (gsg-data/go/<cart>) or one the user picks.
+void App::choose_export_destination(const ExportPlan &plan)
+{
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Export here"},
+        {0, 2, "Choose folder..."},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+    };
+    std::string text = "Export " + plan.name + " for GameStation Go to:\n\n" + plan.out_dir +
+                       "\n\nOr choose a folder, such as your SD card's bin folder; gsgsim puts the cart in a " +
+                       plan.name + " folder inside it.";
+    SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT, win_,
+                              "Export for Go", text.c_str(), 3, buttons, nullptr};
+    int choice = 0;
+    render();
+    if (SDL_ShowMessageBox(&box, &choice) != 0) choice = 1;   // no dialog available: use the default
+    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (choice == 1) { start_export(plan); return; }
+    if (choice != 2) return;
+    std::string parent;
+    DialogResult r = choose_folder_dialog(win_, "Export " + plan.name + " for Go into...",
+                                          remembered_export_parent(opt_.data_dir), parent);
+    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (r == DialogResult::Unavailable) {
+        pending_export_ = plan;
+        prompt_for_ = PromptFor::ExportDir;
+        prompt_.open("Folder to export " + plan.name + " into", join_path(remembered_export_parent(opt_.data_dir), ""));
+        return;
+    }
+    if (r != DialogResult::Picked) return;
+    ExportPlan p = plan;
+    remember_export_parent(opt_.data_dir, parent);
+    deliver_to(p, parent);
+    start_export(p);
+}
+
+void App::start_export(const ExportPlan &plan)
+{
+    std::string msg;
     if (!export_.start(plan, msg)) { error_box("Export for Go", msg); return; }
     export_line_ = "starting";
     global_log().add(m_->frame_count, 3, "export " + plan.name + " for Go: " + std::to_string(plan.sources.size()) +
-                     " source(s) via " + plan.source_origin);
-    status("exporting " + plan.name + " for Go...", 3000);
+                     " source(s) via " + plan.source_origin + ", to " + export_.result_dir());
+    status("exporting " + plan.name + " to " + export_.result_dir(), 4000);
 }
 
 // No source known for this cart: let the user point at it once, and remember it in a sidecar.
@@ -963,8 +1020,8 @@ void App::poll_export()
     if (!finished) return;
     const ExportPlan &p = export_.plan();
     if (export_.succeeded()) {
-        last_export_dir_ = p.out_dir;
-        status("exported " + p.name + " for Go: " + p.out_dir, 8000, 3);
+        last_export_dir_ = export_.result_dir();
+        status("exported " + p.name + " for Go: " + last_export_dir_, 8000, 3);
         global_log().add(m_->frame_count, 3, "copy that folder to /sdcard/bin/" + p.name + "/ and start run-" + p.name + ".sh");
     } else {
         status("export failed (see log)", 5000, 2);
@@ -1308,7 +1365,7 @@ int main(int argc, char **argv)
     if (!parse_args(argc, argv, o)) { usage(); return 2; }
     if (o.export_go || o.export_plan) {
         if (o.content.empty()) { fprintf(stderr, "gsgsim: --export-go needs a cart path\n"); return 2; }
-        return export_cli(o.content, o.data_dir, o.export_plan);
+        return export_cli(o.content, o.data_dir, o.export_plan, o.export_to);
     }
     // Started with no cart (double-clicked): open Lumen, then the menu loads anything else.
     if (o.content.empty() && o.core.empty() && o.headless < 0) o.content = find_builtin_cart("lumen");

@@ -12,6 +12,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 namespace gsg {
@@ -364,11 +366,58 @@ bool ExportJob::poll(std::vector<std::string> &out)
     bool marked = false;
     for (const std::string &l : sh_->all) if (l == "GSG-EXPORT-OK") marked = true;
     ok_ = sh_->code == 0 && marked && file_exists(join_path(plan_.out_dir, plan_.name + ".so"));
-    if (!ok_) failure_ = explain(sh_->code, sh_->all, sh_->start_error, plan_);
+    if (!ok_) { failure_ = explain(sh_->code, sh_->all, sh_->start_error, plan_); return true; }
+    if (!plan_.deliver_dir.empty()) {
+        // Copied on the host, not in WSL: removable drives and network folders are not always mounted there.
+        make_dirs(plan_.deliver_dir);
+        const std::string files[] = {"gsgrun", plan_.name + ".so", "run-" + plan_.name + ".sh", "gsg-leds.txt"};
+        for (const std::string &f : files) {
+            std::string from = join_path(plan_.out_dir, f), to = join_path(plan_.deliver_dir, f);
+            if (f == "gsg-leds.txt" && file_exists(to)) continue;   // keep a mapping edited after probing
+            if (!copy_file(from, to)) {
+                ok_ = false;
+                failure_ = "The build succeeded, but copying " + f + " to " + native(plan_.deliver_dir) +
+                           " failed. Check that the folder is writable and has free space.\n\nThe built files are in " +
+                           native(plan_.out_dir) + ".";
+                return true;
+            }
+#ifndef _WIN32
+            if (f != plan_.name + ".so" && f != "gsg-leds.txt") chmod(to.c_str(), 0755);
+#endif
+        }
+    }
     return true;
 }
 
-int export_cli(const std::string &cart_path, const std::string &data_dir, bool plan_only)
+std::string remembered_export_parent(const std::string &data_dir)
+{
+    std::string go = native(absolute_path(join_path(data_dir, "go")));
+    std::vector<uint8_t> raw;
+    if (read_file(join_path(go, "last-export-folder.txt"), raw)) {
+        std::string p = trim(std::string(raw.begin(), raw.end()));
+        if (!p.empty() && file_exists(p)) return p;
+    }
+    return go;
+}
+
+void remember_export_parent(const std::string &data_dir, const std::string &parent)
+{
+    std::string go = absolute_path(join_path(data_dir, "go"));
+    make_dirs(go);
+    std::string text = native(parent) + "\n";
+    write_file(join_path(go, "last-export-folder.txt"), text.data(), text.size());
+}
+
+void deliver_to(ExportPlan &plan, const std::string &parent)
+{
+    std::string p = native(absolute_path(parent));
+    plan.deliver_dir = p.empty() || p == native(plan.go_dir) ? "" : native(join_path(p, plan.name));
+}
+
+static std::string job_dir_hint(const ExportPlan &p) { return p.deliver_dir.empty() ? p.out_dir : p.deliver_dir; }
+
+int export_cli(const std::string &cart_path, const std::string &data_dir, bool plan_only,
+               const std::string &export_to)
 {
     ExportPlan plan;
     PlanProblem problem;
@@ -382,7 +431,8 @@ int export_cli(const std::string &cart_path, const std::string &data_dir, bool p
     for (auto &s : plan.sources) printf("  %s\n", s.c_str());
     for (auto &s : plan.includes) printf("include  %s\n", s.c_str());
     for (auto &s : plan.defines) printf("define   %s\n", s.c_str());
-    printf("sdk      %s\noutput   %s\n", plan.sdk_dir.c_str(), plan.out_dir.c_str());
+    if (!export_to.empty()) deliver_to(plan, export_to);
+    printf("sdk      %s\noutput   %s\n", plan.sdk_dir.c_str(), job_dir_hint(plan).c_str());
     if (plan_only) return 0;
     ExportJob job;
     if (!job.start(plan, msg)) { fprintf(stderr, "gsgsim: %s\n", msg.c_str()); return 1; }
@@ -397,7 +447,7 @@ int export_cli(const std::string &cart_path, const std::string &data_dir, bool p
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     if (!job.succeeded()) { fprintf(stderr, "gsgsim: export failed\n%s\n", job.failure().c_str()); return 1; }
-    printf("gsgsim: exported %s for GameStation Go to %s\n", plan.name.c_str(), plan.out_dir.c_str());
+    printf("gsgsim: exported %s for GameStation Go to %s\n", plan.name.c_str(), job.result_dir().c_str());
     printf("copy that folder to /sdcard/bin/%s/ and start run-%s.sh\n", plan.name.c_str(), plan.name.c_str());
     return 0;
 }

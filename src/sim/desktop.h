@@ -24,6 +24,10 @@ DialogResult open_file_dialog(SDL_Window *parent, const std::string &title, cons
                               const std::string &filter_name, const std::vector<std::string> &extensions,
                               std::string &out_path);
 
+// Native "choose folder" dialog; same results as open_file_dialog.
+DialogResult choose_folder_dialog(SDL_Window *parent, const std::string &title, const std::string &start,
+                                  std::string &out_path);
+
 // Show a folder in the desktop file manager.
 bool open_folder(const std::string &path);
 

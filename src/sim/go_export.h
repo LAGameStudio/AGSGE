@@ -30,7 +30,8 @@ struct ExportPlan {
     std::string source_origin;   // how the sources were found, for messages
     std::string sdk_dir;         // AGSGE root containing tools/build-device.sh
     std::string go_dir;          // <data>/go
-    std::string out_dir;         // <data>/go/<name>
+    std::string out_dir;         // <data>/go/<name>: where the build writes
+    std::string deliver_dir;     // optional <chosen folder>/<name>: files are copied here after a good build
     std::string script_path;     // <data>/go/<name>.export.sh
     std::string log_path;        // <data>/go/<name>.export.log
 };
@@ -59,6 +60,8 @@ public:
     // One-paragraph explanation of a failure, with what to do next.
     const std::string &failure() const { return failure_; }
     const ExportPlan &plan() const { return plan_; }
+    // Folder holding the finished files: deliver_dir when set, else out_dir.
+    const std::string &result_dir() const { return plan_.deliver_dir.empty() ? plan_.out_dir : plan_.deliver_dir; }
 
 private:
     struct Shared {
@@ -75,7 +78,15 @@ private:
     std::string failure_;
 };
 
+// Default destination parent (<data>/go) or the folder last chosen for exports.
+std::string remembered_export_parent(const std::string &data_dir);
+void remember_export_parent(const std::string &data_dir, const std::string &parent);
+// Set plan.deliver_dir to <parent>/<name>, or clear it when parent is the default.
+void deliver_to(ExportPlan &plan, const std::string &parent);
+
 // Blocking export for the command line (--export-go). Prints output; returns process exit code.
-int export_cli(const std::string &cart_path, const std::string &data_dir, bool plan_only);
+// export_to: optional folder; the cart's files land in <export_to>/<name>/.
+int export_cli(const std::string &cart_path, const std::string &data_dir, bool plan_only,
+               const std::string &export_to = "");
 
 }  // namespace gsg

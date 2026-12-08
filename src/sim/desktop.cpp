@@ -11,10 +11,14 @@
 #include "../common/platform.h"
 
 #ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #else
 #include <cerrno>
 #include <climits>
@@ -274,6 +278,78 @@ DialogResult open_file_dialog(SDL_Window *parent, const std::string &title, cons
     int code = run_process(argv, "", [&](const std::string &l) { if (!l.empty()) picked = l; }, &err);
     if (code < 0 || code == 127) return DialogResult::Unavailable;
     if (code != 0 || picked.empty()) return DialogResult::Cancelled;
+    out_path = picked;
+    return DialogResult::Picked;
+#endif
+}
+
+DialogResult choose_folder_dialog(SDL_Window *parent, const std::string &title, const std::string &start,
+                                  std::string &out_path)
+{
+#ifdef _WIN32
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    DialogResult result = DialogResult::Unavailable;
+    IFileOpenDialog *dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog,
+                                   (void **)&dlg))) {
+        auto widen = [](const std::string &s) {
+            int n = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, nullptr, 0);
+            std::wstring w(n > 0 ? n - 1 : 0, L'\0');
+            if (n > 1) MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, &w[0], n);
+            return w;
+        };
+        DWORD opts = 0;
+        dlg->GetOptions(&opts);
+        dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+        dlg->SetTitle(widen(title).c_str());
+        std::string dir = absolute_path(start);
+        IShellItem *at = nullptr;
+        if (!dir.empty() && SUCCEEDED(SHCreateItemFromParsingName(widen(dir).c_str(), nullptr, IID_IShellItem, (void **)&at))) {
+            dlg->SetFolder(at);
+            at->Release();
+        }
+        HWND owner = nullptr;
+        SDL_SysWMinfo wm;
+        SDL_VERSION(&wm.version);
+        if (parent && SDL_GetWindowWMInfo(parent, &wm) && wm.subsystem == SDL_SYSWM_WINDOWS) owner = wm.info.win.window;
+        HRESULT hr = dlg->Show(owner);
+        result = DialogResult::Cancelled;
+        IShellItem *item = nullptr;
+        if (SUCCEEDED(hr) && SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR wpath = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath))) {
+                int n = WideCharToMultiByte(CP_ACP, 0, wpath, -1, nullptr, 0, nullptr, nullptr);
+                std::string p(n > 0 ? n - 1 : 0, '\0');
+                if (n > 1) WideCharToMultiByte(CP_ACP, 0, wpath, -1, &p[0], n, nullptr, nullptr);
+                CoTaskMemFree(wpath);
+                out_path = p;
+                result = DialogResult::Picked;
+            }
+            item->Release();
+        }
+        dlg->Release();
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return result;
+#else
+    (void)parent;
+    std::string dir = absolute_path(start.empty() ? "." : start);
+    std::vector<std::string> argv;
+#if defined(__APPLE__)
+    argv = {"osascript", "-e", "POSIX path of (choose folder with prompt \"" + title + "\" default location (POSIX file \"" + dir + "\"))"};
+#else
+    if (on_path("zenity"))
+        argv = {"zenity", "--file-selection", "--directory", "--title=" + title, "--filename=" + dir + "/"};
+    else if (on_path("kdialog"))
+        argv = {"kdialog", "--title", title, "--getexistingdirectory", dir};
+    else
+        return DialogResult::Unavailable;
+#endif
+    std::string picked, err;
+    int code = run_process(argv, "", [&](const std::string &l) { if (!l.empty()) picked = l; }, &err);
+    if (code < 0 || code == 127) return DialogResult::Unavailable;
+    if (code != 0 || picked.empty()) return DialogResult::Cancelled;
+    while (picked.size() > 1 && picked.back() == '/') picked.pop_back();
     out_path = picked;
     return DialogResult::Picked;
 #endif

@@ -80,7 +80,7 @@ Right-click anywhere in gsgsim (or press the Menu key) for its menu:
 | Load from... | Pick a cart (`.so`/`.dll`) or `.gsgrec` recording in a file dialog. Linux uses zenity or kdialog when installed and otherwise asks for a typed path. |
 | Diagnostic Cart | Switch to Input Lab, the controller diagnostic. |
 | Lumen | Switch to Lumen, the demo game. |
-| Export for Go | Rebuild the loaded cart from its C source as a device cart for community firmware, in `gsg-data/go/<cart>/`. |
+| Export for Go... | Rebuild the loaded cart from its C source as a device cart for community firmware. Asks first: export to `gsg-data/go/<cart>/`, or choose a folder. |
 | Open export folder | Show that folder after a successful export. |
 | Reset | Same as F10. |
 
@@ -88,7 +88,7 @@ A dot marks the cart now running. While mouse capture drives the trackball, righ
 
 #### Export for Go
 
-Export runs `tools/build-device.sh` in the background while the cart keeps running, then leaves `gsgrun`, `<cart>.so`, `run-<cart>.sh` and `gsg-leds.txt` in `gsg-data/go/<cart>/`, ready to copy to `/sdcard/bin/<cart>/`.
+Before building, gsgsim shows where the cart will go: **Export here** uses `gsg-data/go/<cart>/`, and **Choose folder...** opens a folder picker (starting at the last folder you chose) and puts the cart in `<chosen folder>/<cart>/`. Choosing your SD card's `bin` folder exports straight to the card. Export runs `tools/build-device.sh` in the background while the cart keeps running, then leaves `gsgrun`, `<cart>.so`, `run-<cart>.sh` and `gsg-leds.txt` in that folder, ready for `/sdcard/bin/<cart>/`. An existing `gsg-leds.txt` there is kept, since you may have edited it after probing.
 
 - **Windows** builds inside WSL2's default distro, or the one named by `GSG_WSL_DISTRO`. One-time setup in PowerShell: `wsl --install -d Ubuntu` (as administrator), then `wsl -u root -e sh -c "apt-get update && apt-get install -y gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf curl"`.
 - **Linux** needs `gcc-arm-linux-gnueabihf`, `binutils-arm-linux-gnueabihf` and `curl`.
@@ -97,7 +97,7 @@ First export downloads a glibc 2.23 sysroot and SDL headers into `~/.cache/agsge
 
 Export finds a cart's source through its source map, `<cart>.gsgsrc`, which `gsg_add_cart()` writes beside every cart it builds ([docs/SDK.md](docs/SDK.md#source-maps)). Without one, gsgsim looks for `<cart>.c` near the cart and under `examples/`, and failing that asks you to pick the main `.c` file once. Export needs AGSGE's `tools/` and `include/` folders beside gsgsim or above it; otherwise set `AGSGE_DIR` to your AGSGE folder.
 
-Same export from a terminal: `gsgsim --export-go build/bin/mygame.so`. `--export-plan` lists the sources it would build without building.
+Same export from a terminal: `gsgsim --export-go build/bin/mygame.so`, with `--export-to DIR` to choose the folder. `--export-plan` lists the sources it would build without building.
 
 ## Controls
 
