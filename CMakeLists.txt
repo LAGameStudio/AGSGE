@@ -92,7 +92,8 @@ endif()
 if(GSG_BUILD_EXAMPLES)
   gsg_add_cart(hello examples/hello/hello.c)
   gsg_add_cart(lumen examples/lumen/lumen.c)
-  install(TARGETS hello lumen LIBRARY DESTINATION carts)
+  gsg_add_cart(apolune1k_gsg examples/apolune1k_gsg/apolune1k_gsg.c)
+  install(TARGETS hello lumen apolune1k_gsg LIBRARY DESTINATION carts)
 endif()
 
 # ---- tests ----------------------------------------------------------------
@@ -108,6 +109,11 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   add_test(NAME libretro_core COMMAND gsgsim --headless 120 --data ${_t}/data --opt testcore_color=red
            --input 20:b+left --input 30:paddle=12000 --input 40:ball=30,20 --input 50:key=7
            --screenshot ${_t}/retro.bmp --core $<TARGET_FILE:gsg_test_libretro> ${CMAKE_SOURCE_DIR}/CMakeLists.txt)
+  add_test(NAME cart_apolune1k_gsg COMMAND gsgsim --headless 600 --data ${_t}/data --input 20:start --input 60:x+up
+           --input 90:x+right --input 120:y --screenshot ${_t}/apolune.bmp $<TARGET_FILE:apolune1k_gsg>)
+  add_test(NAME apolune_replay_determinism COMMAND ${CMAKE_COMMAND}
+           -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:apolune1k_gsg> -DOUT=${_t}/apolune
+           -P ${CMAKE_SOURCE_DIR}/tests/apolune_replay_check.cmake)
   add_test(NAME replay_determinism COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/replay_check.cmake)

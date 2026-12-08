@@ -40,6 +40,7 @@ A homebrew author needs the device's *contract* instead: its screen, controls, l
 | **gsgrun** | Device runner for ARMv7 Linux. Reads device input codes directly, drives SmartGlow lights, and offers a probe mode for mapping controls nobody has documented yet. |
 | **Device toolchain** | `tools/build-device.sh` links against glibc 2.23 so binaries start on firmware that ships glibc 2.24. |
 | **Lumen** | A complete demo game in which paddle turns a shield, trackball aims, A fires and keypad keys trigger area attacks. |
+| **Apolune 1K GSG** | A single-player port of Apolune 1K, a procedural evolutionary shoot-em-up with 100 echelons, 45 guns and 31 locales. See [examples/apolune1k_gsg](examples/apolune1k_gsg/README.md). |
 | **Tests** | `ctest` builds a libretro test core and proves that a replay matches its live run byte for byte. |
 
 ## Quick start
@@ -203,6 +204,7 @@ Screen and performance budget:
 - `templates/starter/`: smallest complete game, about 100 lines
 - `examples/hello/hello.c`: input, audio, lights and watches in one screen
 - `examples/lumen/lumen.c`: full game with paddle, trackball, keypad, particles, synthesized sound, waves and a control-test overlay (press Select)
+- `examples/apolune1k_gsg/`: larger multi-file game, a port of Apolune 1K, with procedural hulls, synthesized music and a saved leaderboard
 
 [docs/SDK.md](docs/SDK.md) documents every field and function.
 
@@ -256,7 +258,7 @@ include/gsg/      gsg.h (cart interface), gfx.h (drawing), font8x8.inc
 src/sim/          gsgsim: cart and libretro machines, device skin, debugger
 src/device/       gsgrun for ARMv7 Linux
 src/common/       shared platform helpers
-examples/         hello (feature tour), lumen (demo game)
+examples/         hello (feature tour), lumen (demo game), apolune1k_gsg (shoot-em-up port)
 templates/        starter project for your own game
 tests/            libretro test core, replay determinism check
 tools/            build-device.sh, make-sysroot.sh, gsg-leds.txt
