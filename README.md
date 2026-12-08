@@ -39,7 +39,7 @@ A homebrew author needs the device's *contract* instead: its screen, controls, l
 | **libretro host** | Runs the same kind of cores firmware uses, with device controls mapped in, so Atari 2600, 5200 and 7800 homebrew can be tested with paddle and keypad. |
 | **gsgrun** | Device runner for ARMv7 Linux. Reads device input codes directly, drives SmartGlow lights, and offers a probe mode for mapping controls nobody has documented yet. |
 | **Device toolchain** | `tools/build-device.sh` links against glibc 2.23 so binaries start on firmware that ships glibc 2.24. |
-| **Lumen** | A complete demo game in which paddle turns a shield, trackball aims, A fires and keypad keys trigger area attacks. |
+| **Lumen** | A complete demo game in which paddle (or L1/R1) turns a shield, trackball (or D-pad) aims, A fires and keypad keys trigger area attacks. |
 | **Tests** | `ctest` builds a libretro test core and proves that a replay matches its live run byte for byte. |
 
 ## Quick start
@@ -179,7 +179,7 @@ GameStation Go stands apart because of its controls. Games that use them well fe
 | D-pad, ABXY, shoulders | `in->held`, `in->pressed`, `in->released` with `GSG_BTN_*` | Use `pressed` for single actions such as fire or jump, and `held` for movement. |
 | SmartGlow lights | `host->led_set(GSG_LED_KEYPAD, 255)` | Light only controls a screen uses. Dim everything else, so players see at a glance what to touch. |
 
-Paddle and Coin have not been confirmed on hardware yet, so always offer a second way to do whatever they do. Lumen, for example, also turns its shield with D-pad and shoulders.
+Paddle and Coin have not been confirmed on hardware yet, so always offer a second way to do whatever they do. Lumen, for example, also turns its shield with L1 and R1, and aims with D-pad as well as trackball.
 
 Screen and performance budget:
 

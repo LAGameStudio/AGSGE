@@ -47,7 +47,7 @@ If a hot reload changes `state_size`, gsgsim logs a warning and restarts the car
 
 Buttons: `GSG_BTN_UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `SELECT`, `START`, `HOME`, `COIN`.
 
-gsgrun reserves a one-second hold on Home for exit; a tap still reaches the cart. Paddle and Coin have not been confirmed on hardware (see [HARDWARE.md](HARDWARE.md)), so give players another way to do whatever those controls do. Lumen, for example, lets D-pad and shoulders turn its shield.
+gsgrun reserves a one-second hold on Home for exit; a tap still reaches the cart. Paddle and Coin have not been confirmed on hardware (see [HARDWARE.md](HARDWARE.md)), so give players another way to do whatever those controls do. Lumen, for example, turns its shield with L1 and R1 as well as paddle, and aims with D-pad as well as trackball.
 
 ## Video
 
@@ -115,4 +115,4 @@ gsgsim --headless 600 --input 60:start --input 120:a+left --input 200:paddle=900
 gsgsim --headless 600 --replay run.gsgrec --screenshot replay.bmp mygame.so
 ```
 
-`--input F:SPEC` presses buttons for two frames starting at frame F; specs combine with `+`. After a headless run, gsgsim prints every watch value, which makes simple assertions possible from a shell script. `tests/replay_check.cmake` shows a complete determinism test.
+`--input F:SPEC` presses buttons for two frames starting at frame F; `--input F-G:SPEC` holds them from frame F through frame G; specs combine with `+`. After a headless run, gsgsim prints every watch value, which makes simple assertions possible from a shell script. `tests/replay_check.cmake` shows a complete determinism test, and `tests/lumen_aim.cmake` asserts on watch values.
