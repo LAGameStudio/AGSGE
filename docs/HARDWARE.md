@@ -1,0 +1,91 @@
+# GameStation Go hardware: what is known
+
+Atari and My Arcade publish no technical specifications for GameStation Go. Everything below comes from reviews, community firmware work and source code of community ports. Each fact carries a confidence level so nobody builds on a guess by accident.
+
+**Confidence levels.** *Verified*: stated in source code or documentation that ran on real hardware. *Reported*: stated by a reviewer or community member without supporting code. *Inferred*: concluded by AGSGE from indirect evidence.
+
+Research date: 8 December 2026.
+
+## Platform
+
+| Fact | Confidence | Source |
+|---|---|---|
+| Linux on ARMv7-A, hard-float ABI with NEON (`arm-linux-gnueabihf`) | Verified | [EnsignRutherford/jtekwar-agsg `platform/gamestation-go.md`][jtek], [NYC0DEV/Joystick_Go_Store][store] |
+| Firmware userland matches Debian Stretch (glibc 2.24); binaries built against newer glibc fail to start | Verified | [jtek] build notes |
+| Display controller is a Rockchip VOP, so SoC is Rockchip | Inferred | [jtek] `sdlayer.cpp` comments on VOP scaling |
+| SoC is Rockchip RK3032 (dual Cortex-A7, Mali-400) | Reported, unconfirmed | [Tom's Hardware review][toms] speculates from GameStation Pro; [4096kb][rk3032] confirms RK3032 on a sibling My Arcade device |
+| RAM up to 512 MB DDR3 | Reported, unconfirmed | [toms] |
+| Kernel 4.4-series | Inferred | Sibling My Arcade RK3032 device boots Linux 4.4.194 [rk3032] |
+
+## Display and audio
+
+| Fact | Confidence | Source |
+|---|---|---|
+| 7-inch IPS panel | Reported | [toms], [Notebookcheck][nbc] |
+| Panel mode 1024×600 | Verified | [jtek] `sdlayer.cpp` ("1024x600 panel"); [kefren68/AGSG_CCF_FE][fe] uses 1024×600 logical size |
+| Ports scan out RGB565 through DRM page flips | Verified | [jtek] |
+| HDMI output; HDMI appears as SDL display 1 and needs ALSA card 0 device 1 | Verified | [jtek] `run-nblood.sh` |
+| Full-resolution software rendering at 1920×1080 is too slow; ports render at half and upscale | Verified | [jtek] |
+| Stereo speakers, 3.5 mm headphone jack | Reported | [toms] |
+
+## Controls
+
+| Control | Linux source | Evdev code | Confidence |
+|---|---|---|---|
+| D-pad | `agpio-keys` | `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT` | Verified [jtek] |
+| A | `agpio-keys` | `BTN_EAST` (305) | Verified |
+| B | `agpio-keys` | `BTN_NORTH` (307) | Verified |
+| X | `agpio-keys` | `BTN_SOUTH` (304) | Verified |
+| Y | `agpio-keys` | `BTN_WEST` (308) | Verified |
+| L1 / R1 | `agpio-keys` | `BTN_C` (306) / `BTN_Z` (309) | Verified |
+| L2 / R2 | `agpio-keys` | `BTN_TL2` (312) / `BTN_TR2` (313) | Verified |
+| Select | `agpio-keys` | `BTN_MODE` (316) | Verified |
+| Start | `agpio-keys` | `BTN_TR` (311) | Verified |
+| Home | `agpio-keys` | `KEY_HOME` | Verified |
+| Keypad 0–9 | `agpio-keys` | `KEY_KP0`–`KEY_KP9` | Verified |
+| Keypad \* / # | `agpio-keys` | `KEY_9` / `KEY_0` (quirk) | Verified |
+| Trackball | USB "XC Track Ball", mouse-class | `REL_Z` and `REL_RX` per port notes | Verified [jtek] |
+| Volume rocker | `zadc-keys` | `KEY_VOLUMEDOWN` (114) / `KEY_VOLUMEUP` (115) | Verified |
+| Paddle | unknown | unknown | **Unconfirmed**: no public source names its device or encoding |
+| Coin / credit button | unknown | unknown | **Unconfirmed** |
+| SmartGlow lights | `/sys/class/leds/key_ledN/brightness` | `key_led11` exists | Verified that sysfs nodes exist [fe]; mapping of N to control is unconfirmed |
+
+Notes that matter when writing input code:
+
+- Firmware creates two `agpio-keys` instances with different key sets; read both.
+- In game mode, firmware remaps volume keys onto other inputs, which produces phantom presses. Drop game input that arrives while a volume key is held, as [jtek] does.
+- SDL button numbering differs between firmware SDL and SDL 2.28.5 bundled by ports, so do not hard-code SDL joystick indices. gsgrun reads evdev codes for this reason.
+- A wireless gamepad pairs through a proprietary receiver as "LiteStar PC-GamePad" and emits no hotplug event [jtek].
+
+## Software and storage
+
+| Fact | Confidence | Source |
+|---|---|---|
+| Built-in library runs on libretro cores via RetroArch | Verified for community firmware; Reported for stock | [Community firmware site][cfw] names RetroArch; Lon.TV calls it "an open-source emulator framework" [lon] |
+| Core set on sibling My Arcade firmware: stella2014, prosystem, a5200, mame2003/2014/2016, genesis_plus_gx, fceumm, snes9x, mgba, mednafen_pce_fast, vice | Verified on sibling device, Inferred for GameStation Go | [rk3032] |
+| microSD mounts at `/mnt/sdcard` (also `/sdcard`); ROM folders under `/sdcard/Games/<System>/` | Verified | [store], [fe], [jtek] |
+| Native apps live under `/sdcard/bin/<app>/`, launched from `start_local_sd.sh` | Verified | [store], [fe] |
+| Running native code requires community custom firmware (1.2 patcher, SD card package 2.x); stock firmware updates arrive over Wi-Fi | Verified | [cfw], [store] |
+| Custom firmware 1.2 adds SSH access with personal keys | Reported | [cfw] |
+| Vendor firmware images use Rockchip `Loader.bin` + `Firmware.img`, squashfs root, flashable with `rkdeveloptool` | Verified on sibling device | [rk3032] |
+
+## What reviews add
+
+Reviewers ran Genesis, SNES, Lynx and Neo Geo Pocket Color ROMs from microSD, while PlayStation, N64, PSP and Dreamcast failed or crawled [toms], [nbc], [lon]. Paddle resists rotation instead of spinning freely [lon], which suggests a potentiometer with limited travel; AGSGE therefore models paddle as an absolute position, though hardware behaviour is unconfirmed.
+
+## Gaps and how to close them
+
+1. **Paddle and coin**: run `gsgrun --probe` on a device with custom firmware, turn paddle end to end and press coin; report device name, event type and code range.
+2. **SmartGlow mapping**: `gsgrun --probe` lights each `/sys/class/leds` entry in turn; note which control glows and fill in `tools/gsg-leds.txt`.
+3. **SoC and RAM**: `cat /proc/cpuinfo` and `free -m` over SSH would settle them.
+4. AtariAge forum threads on custom firmware likely hold more detail, but their bot protection blocked automated reading during research; read [main CFW thread][aa] by hand.
+
+[jtek]: https://github.com/EnsignRutherford/JTEKWar-AGSG
+[store]: https://github.com/NYC0DEV/Joystick_Go_Store
+[fe]: https://github.com/kefren68/AGSG_CCF_FE
+[toms]: https://www.tomshardware.com/video-games/handheld-gaming/atari-gamestation-go-review
+[nbc]: https://www.notebookcheck.net/Atari-Gamestation-Go-Review-How-to-play-with-the-retro-gaming-handheld.1148236.0.html
+[lon]: https://blog.lon.tv/2025/10/14/my-arcade-atari-gamestation-go-review/
+[cfw]: https://sites.google.com/view/agsg-community-firmware/firmware
+[rk3032]: https://4096kb.pages.dev/posts/myarcadedoom
+[aa]: https://forums.atariage.com/topic/385593-atari-gamestation-go-custom-firmware-product-enhancement/

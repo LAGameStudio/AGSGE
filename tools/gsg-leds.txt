@@ -1,0 +1,8 @@
+# gsg-leds.txt - maps SmartGlow light ids to /sys/class/leds entries for gsgrun.
+# Physical numbering is not published. Run `gsgrun --probe`: it lights each
+# /sys/class/leds entry in turn; note which control glows, then fill this in.
+# Format: <light> <sysfs led name>   (one light may list several lines)
+# Lights: dpad abxy shoulders keypad trackball paddle start_select coin
+#
+# Example (UNVERIFIED - edit after probing):
+# keypad key_led11

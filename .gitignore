@@ -1,0 +1,5 @@
+build*/
+.gsg-cache/
+gsg-data/
+*.gsgrec
+*.bmp
