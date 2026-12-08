@@ -237,7 +237,7 @@ Device buttons map onto RetroPad by printed legend, paddle onto left analog X, t
 
 ## Project status
 
-Version 0.1.0.
+Version 0.1.1.
 
 | Area | State |
 |---|---|

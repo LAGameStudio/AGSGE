@@ -22,7 +22,7 @@ using namespace gsg;
 
 namespace {
 
-const char *kVersion = "0.1.0";
+const char *kVersion = "0.1.1";
 
 void usage()
 {
