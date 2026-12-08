@@ -40,6 +40,7 @@ A homebrew author needs the device's *contract* instead: its screen, controls, l
 | **gsgrun** | Device runner for ARMv7 Linux. Reads device input codes directly, drives SmartGlow lights, and offers a probe mode for mapping controls nobody has documented yet. |
 | **Device toolchain** | `tools/build-device.sh` links against glibc 2.23 so binaries start on firmware that ships glibc 2.24. |
 | **Lumen** | A complete demo game in which paddle (or L1/R1) turns a shield, trackball (or D-pad) aims, A fires and keypad keys trigger area attacks. |
+| **Input Lab** | A controller diagnostic cart. It shows every control's live state, counts presses, catches chatter, switch bounce, stuck keys and spinner glitches, logs raw hardware codes, tests SmartGlow lights and saves a report. |
 | **Tests** | `ctest` builds a libretro test core and proves that a replay matches its live run byte for byte. |
 
 ## Quick start
@@ -82,6 +83,7 @@ Drag another cart or a `.gsgrec` recording onto the window to load it. `gsgsim -
 | Paddle | `,` and `.` | mouse wheel, drag knob, left stick |
 | Trackball | none | middle-click captures mouse (Esc releases), drag ball, right stick |
 | Volume | `-` and `=` | none |
+| Thumb L, Thumb R | F, G | none |
 
 Every control on the skin also responds to a click, so a laptop without a numpad can still press `#`.
 
@@ -203,6 +205,7 @@ Screen and performance budget:
 - `templates/starter/`: smallest complete game, about 100 lines
 - `examples/hello/hello.c`: input, audio, lights and watches in one screen
 - `examples/lumen/lumen.c`: full game with paddle, trackball, keypad, particles, synthesized sound, waves and a control-test overlay (press Select)
+- `examples/inputlab/inputlab.c`: controller diagnostic with raw input events, fault detection, light test and a saved report ([docs/INPUTLAB.md](docs/INPUTLAB.md))
 
 [docs/SDK.md](docs/SDK.md) documents every field and function.
 
@@ -223,6 +226,8 @@ tools/build-device.sh out examples/lumen/lumen.c
 ```
 
 That command builds `gsgrun` and `lumen.so` for ARMv7 hard-float, with launcher scripts and a light-mapping file. Copy `out/` to `/sdcard/bin/lumen/` on a device running community custom firmware, then run `run-lumen.sh`. Hold Home for one second to exit.
+
+To test a unit's controls, build Input Lab the same way with `examples/inputlab/inputlab.c`. [docs/INPUTLAB.md](docs/INPUTLAB.md) explains each measurement, and [docs/INPUTLAB-CHECKLIST.md](docs/INPUTLAB-CHECKLIST.md) is a form for an owner to verify it against real hardware.
 
 [docs/DEVICE.md](docs/DEVICE.md) explains prerequisites, deployment, probing for undocumented controls and troubleshooting.
 
@@ -245,7 +250,8 @@ Version 0.1.0.
 | Windows build (MinGW-w64) | Compiles cleanly; needs a first run on real Windows |
 | Visual Studio and Clang builds | Expected to work, not yet tried |
 | Device binaries | Lumen runs on GameStation Go with community firmware |
-| Device controls | Built-in trackball, spinner and D-pad supported. Coin and remaining light mappings can be probed with the cart launcher's `--probe` option. |
+| Device controls | Built-in trackball, spinner and D-pad supported. Coin and remaining light mappings can be probed with the cart launcher's `--probe` option or Input Lab. |
+| Input Lab on hardware | Builds for device; awaiting an owner's run of [INPUTLAB-CHECKLIST.md](docs/INPUTLAB-CHECKLIST.md) |
 
 Reports from real hardware are the most valuable contribution right now. Please open an issue with `gsgrun --probe` output.
 
@@ -256,12 +262,12 @@ include/gsg/      gsg.h (cart interface), gfx.h (drawing), font8x8.inc
 src/sim/          gsgsim: cart and libretro machines, device skin, debugger
 src/device/       gsgrun for ARMv7 Linux
 src/common/       shared platform helpers
-examples/         hello (feature tour), lumen (demo game)
+examples/         hello (feature tour), lumen (demo game), inputlab (controller diagnostic)
 templates/        starter project for your own game
-tests/            libretro test core, replay determinism check
+tests/            libretro test core, replay determinism, Lumen aim and Input Lab checks
 tools/            build-device.sh, make-sysroot.sh, gsg-leds.txt
 cmake/            AGSGECart.cmake (gsg_add_cart), MinGW-w64 cross toolchain
-docs/             HARDWARE.md, SDK.md, DEVICE.md
+docs/             HARDWARE.md, SDK.md, DEVICE.md, INPUTLAB.md, INPUTLAB-CHECKLIST.md
 ```
 
 ## License

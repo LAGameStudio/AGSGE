@@ -92,7 +92,8 @@ endif()
 if(GSG_BUILD_EXAMPLES)
   gsg_add_cart(hello examples/hello/hello.c)
   gsg_add_cart(lumen examples/lumen/lumen.c)
-  install(TARGETS hello lumen LIBRARY DESTINATION carts)
+  gsg_add_cart(inputlab examples/inputlab/inputlab.c)
+  install(TARGETS hello lumen inputlab LIBRARY DESTINATION carts)
 endif()
 
 # ---- tests ----------------------------------------------------------------
@@ -111,6 +112,9 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   add_test(NAME replay_determinism COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/replay_check.cmake)
+  add_test(NAME inputlab_diag COMMAND ${CMAKE_COMMAND}
+           -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:inputlab> -DOUT=${_t}
+           -P ${CMAKE_SOURCE_DIR}/tests/inputlab_diag.cmake)
   add_test(NAME lumen_aim COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/lumen_aim.cmake)

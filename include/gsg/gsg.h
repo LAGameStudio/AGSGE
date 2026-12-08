@@ -70,6 +70,22 @@ enum gsg_button {
 #define GSG_KEY_POUND  (1u << 11)  /* device emits KEY_0   */
 #define GSG_KEYPAD_COUNT 12
 
+/* ---- Auxiliary inputs ------------------------------------------------------
+ * Added after API 1 shipped, in space that was reserved, so API version and
+ * struct sizes are unchanged. Hosts that predate them leave aux fields zero.
+ * None of these are needed to play a game; they exist for diagnostics and for
+ * controls whose physical identity is not yet confirmed (docs/HARDWARE.md). */
+enum gsg_aux {
+    GSG_AUX_THUMBL      = 1u << 0, /* BTN_THUMBL (317): in a port's button walk; physical control unconfirmed */
+    GSG_AUX_THUMBR      = 1u << 1, /* BTN_THUMBR (318): same                                               */
+    GSG_AUX_VOL_DOWN    = 1u << 2, /* KEY_VOLUMEDOWN (114) on zadc-keys; host still changes volume         */
+    GSG_AUX_VOL_UP      = 1u << 3, /* KEY_VOLUMEUP (115)                                                    */
+    GSG_AUX_BALL_LEFT   = 1u << 4, /* BTN_LEFT on trackball device; host also reports it as GSG_BTN_A       */
+    GSG_AUX_BALL_RIGHT  = 1u << 5, /* BTN_RIGHT on trackball device                                         */
+    GSG_AUX_BALL_MIDDLE = 1u << 6  /* BTN_MIDDLE on trackball device                                        */
+};
+#define GSG_AUX_COUNT 7
+
 /* ---- SmartGlow lights -----------------------------------------------------
  * Logical light ids. gsgrun maps them to /sys/class/leds/key_ledN through a
  * table (gsg-leds.txt) because physical numbering is not yet documented. */
@@ -91,8 +107,36 @@ typedef struct gsg_input {
     int16_t  trackball_dy;   /* +y down                                     */
     int16_t  paddle;         /* absolute position, -32768..32767            */
     int16_t  paddle_delta;   /* change since previous frame                 */
-    uint16_t reserved[5];
+    uint16_t aux_held;       /* gsg_aux bits (0 on hosts without them)       */
+    uint16_t aux_pressed;
+    uint16_t aux_released;
+    uint16_t reserved[2];
 } gsg_input;
+
+/* ---- Raw input events (diagnostics) -----------------------------------------
+ * host->raw_events() hands a cart every input event the host saw since the
+ * previous frame, before translation: Linux evdev type/code/value on gsgrun,
+ * events synthesized from gsg_input on gsgsim. Use it to discover unknown
+ * controls and to time switch bounce below frame resolution. Never let it
+ * drive gameplay: on hardware it is not part of recorded input. */
+enum gsg_raw_source {
+    GSG_RAW_SRC_KEYS, GSG_RAW_SRC_TRACKBALL, GSG_RAW_SRC_VOLUME, GSG_RAW_SRC_PADDLE,
+    GSG_RAW_SRC_OTHER,       /* device host does not recognise (e.g. a Coin candidate)  */
+    GSG_RAW_SRC_COUNT
+};
+#define GSG_RAW_MAPPED    0x01  /* host translated event into gsg_input            */
+#define GSG_RAW_SYNTHETIC 0x02  /* made up by a simulator, not read from hardware   */
+#define GSG_RAW_CODE_UNKNOWN 0xFFFFu /* simulator: real code is not yet known       */
+
+typedef struct gsg_raw_event {
+    uint32_t time_us;   /* host clock, microseconds, wraps; spacing is what matters */
+    uint16_t type;      /* evdev: 1 EV_KEY, 2 EV_REL, 3 EV_ABS                 */
+    uint16_t code;      /* evdev code, e.g. 305 BTN_EAST                       */
+    int32_t  value;     /* EV_KEY: 1 down, 0 up, 2 autorepeat                  */
+    uint16_t device;    /* host device index, see raw_device_name()            */
+    uint8_t  source;    /* gsg_raw_source                                      */
+    uint8_t  flags;     /* GSG_RAW_*                                           */
+} gsg_raw_event;
 
 /* Watch types for host->watch() */
 enum gsg_watch_type {
@@ -121,7 +165,13 @@ typedef struct gsg_host {
     void (*marker)(const char *label);              /* timeline annotation  */
 
     const char *data_dir;    /* writable folder for saves and assets         */
-    void *host_reserved[8];
+
+    /* Diagnostics; NULL on hosts that predate them, so check before calling.
+     * raw_events(): sets *events to this frame's events and returns how many.
+     * Pointer stays valid until frame() returns. */
+    int (*raw_events)(const gsg_raw_event **events);
+    const char *(*raw_device_name)(int device);   /* e.g. "agpio-keys"; NULL if unknown */
+    void *host_reserved[6];
 } gsg_host;
 
 typedef struct gsg_cart {
