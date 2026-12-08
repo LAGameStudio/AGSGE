@@ -321,7 +321,7 @@ private:
 
     // Right-click menu
     enum MenuId { kLoadFrom = 1, kDiagnostic, kLumen, kExport, kOpenExport, kReset };
-    bool modal() const { return menu_.is_open() || prompt_.is_open(); }
+    bool modal() const { return menu_.is_open() || prompt_.is_open() || notice_.is_open(); }
     void open_menu(float x, float y);
     void menu_choose(int id);
     void load_from_dialog();
@@ -386,6 +386,7 @@ private:
 
     ContextMenu menu_;
     PathPrompt prompt_;
+    NoticeDialog notice_;
     enum class PromptFor { Cart, Source } prompt_for_ = PromptFor::Cart;
     ExportJob export_;
     std::string export_line_, last_export_dir_;
@@ -477,6 +478,11 @@ void App::handle_event(const SDL_Event &e)
 {
     if (e.type == SDL_MOUSEMOTION) { mouse_x_ = (float)e.motion.x; mouse_y_ = (float)e.motion.y; }
     if (e.type == SDL_QUIT) { running_ = false; return; }
+    if (notice_.is_open()) {
+        if (notice_.handle_event(e) == NoticeDialog::kOpenLog && !open_folder(notice_.log_path()))
+            status("log path copied to clipboard", 3000);
+        return;
+    }
     if (prompt_.is_open()) {
         int r = prompt_.handle_event(e);
         if (r == 1) {
@@ -895,8 +901,8 @@ bool App::load_path(const std::string &path)
 void App::error_box(const std::string &title, const std::string &text)
 {
     global_log().add(m_->frame_count, 2, title + ": " + text.substr(0, text.find('\n')));
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), win_);
-    if (audio_) SDL_ClearQueuedAudio(audio_);
+    menu_.close();
+    notice_.open(title, text);
 }
 
 void App::begin_export()
@@ -1193,6 +1199,7 @@ void App::render(bool present)
     if (inspector_) draw_inspector(lw - panel_w, 0, panel_w, lh);
     menu_.draw(*draw_);
     prompt_.draw(*draw_, lw, lh);
+    notice_.draw(*draw_, lw, lh);
     if (present) SDL_RenderPresent(ren_);
 }
 

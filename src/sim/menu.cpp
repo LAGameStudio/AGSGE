@@ -200,4 +200,182 @@ void PathPrompt::draw(Draw &d, float bound_w, float bound_h) const
     d.text(x + 24, y + 116, 1.25f, kDim, "Enter load   Esc cancel   Ctrl+V paste   Ctrl+Backspace up a folder");
 }
 
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Greedy wrap at spaces; breaks long words (paths) at max_chars.
+std::vector<std::string> wrap(const std::string &text, size_t max_chars)
+{
+    std::vector<std::string> out;
+    std::string line;
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t sp = text.find(' ', i);
+        std::string word = text.substr(i, sp == std::string::npos ? std::string::npos : sp - i);
+        i = sp == std::string::npos ? text.size() : sp + 1;
+        while (word.size() > max_chars) {
+            if (!line.empty()) { out.push_back(line); line.clear(); }
+            out.push_back(word.substr(0, max_chars));
+            word.erase(0, max_chars);
+        }
+        if (!line.empty() && line.size() + 1 + word.size() > max_chars) { out.push_back(line); line.clear(); }
+        line += (line.empty() ? "" : " ") + word;
+    }
+    if (!line.empty() || out.empty()) out.push_back(line);
+    return out;
+}
+
+const float kNoticeText = 1.5f, kCmdText = 1.25f;
+
+}  // namespace
+
+void NoticeDialog::open(const std::string &title, const std::string &text)
+{
+    title_ = title;
+    log_path_.clear();
+    blocks_.clear();
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find('\n', pos);
+        std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = nl == std::string::npos ? text.size() + 1 : nl + 1;
+        if (line.rfind("$ ", 0) == 0) blocks_.push_back({true, line.substr(2)});
+        else if (line.rfind("Full log: ", 0) == 0) log_path_ = line.substr(10);
+        else blocks_.push_back({false, line});
+    }
+    while (!blocks_.empty() && !blocks_.back().command && blocks_.back().text.empty()) blocks_.pop_back();
+    open_ = true;
+    hover_ = copied_ = -100;
+}
+
+std::string NoticeDialog::all_commands() const
+{
+    std::string s;
+    for (const Block &b : blocks_)
+        if (b.command) s += (s.empty() ? "" : "\n") + b.text;
+    return s;
+}
+
+void NoticeDialog::press(int id)
+{
+    std::string clip;
+    if (id >= 0) {
+        int n = 0;
+        for (const Block &b : blocks_)
+            if (b.command && n++ == id) clip = b.text;
+    } else if (id == -3) clip = all_commands();
+    else if (id == -2) clip = log_path_;
+    if (!clip.empty()) SDL_SetClipboardText(clip.c_str());
+    copied_ = id;
+    copied_at_ = SDL_GetTicks();
+}
+
+int NoticeDialog::handle_event(const SDL_Event &e)
+{
+    if (!open_) return kNone;
+    auto at = [&](float x, float y) {
+        for (const Button &b : buttons_)
+            if (x >= b.r.x && x < b.r.x + b.r.w && y >= b.r.y && y < b.r.y + b.r.h) return b.id;
+        return -100;
+    };
+    switch (e.type) {
+    case SDL_MOUSEMOTION: hover_ = at((float)e.motion.x, (float)e.motion.y); break;
+    case SDL_MOUSEBUTTONUP: {
+        if (e.button.button != SDL_BUTTON_LEFT) break;
+        int id = at((float)e.button.x, (float)e.button.y);
+        if (id == -1) { open_ = false; return kClosed; }
+        if (id == -2) { press(-2); return kOpenLog; }
+        if (id >= 0 || id == -3) press(id);
+        break;
+    }
+    case SDL_KEYDOWN: {
+        SDL_Keycode k = e.key.keysym.sym;
+        bool ctrl = (e.key.keysym.mod & (KMOD_CTRL | KMOD_GUI)) != 0;
+        if (k == SDLK_ESCAPE || k == SDLK_RETURN || k == SDLK_KP_ENTER) { open_ = false; return kClosed; }
+        if (ctrl && k == SDLK_c) press(-3);
+        break;
+    }
+    }
+    return kNone;
+}
+
+void NoticeDialog::draw(Draw &d, float bound_w, float bound_h) const
+{
+    buttons_.clear();
+    if (!open_) return;
+    const float w = std::min(bound_w - 60, 1180.f), pad = 28, inner = w - pad * 2;
+    const float btn_w = 96, line_h = 8 * kNoticeText + 8, cmd_line_h = 8 * kCmdText + 6;
+    const size_t text_chars = (size_t)(inner / (8 * kNoticeText));
+    const size_t cmd_chars = (size_t)((inner - btn_w - 40) / (8 * kCmdText));
+
+    // Measure, then draw centred.
+    struct Laid { const Block *b; std::vector<std::string> lines; float h; };
+    std::vector<Laid> laid;
+    float body_h = 0;
+    for (const Block &b : blocks_) {
+        Laid l{&b, b.command ? wrap(b.text, cmd_chars) : wrap(b.text, text_chars), 0};
+        if (b.command) l.h = std::max(44.f, l.lines.size() * cmd_line_h + 22) + 10;
+        else l.h = b.text.empty() ? line_h * 0.6f : l.lines.size() * line_h;
+        body_h += l.h;
+        laid.push_back(std::move(l));
+    }
+    bool any_cmd = !all_commands().empty();
+    float h = 70 + body_h + (log_path_.empty() ? 0 : 30) + 74;
+    float x = (bound_w - w) / 2, y = std::max(10.f, (bound_h - h) / 2);
+
+    d.rect(0, 0, bound_w, bound_h, rgba(0x000000, 150));
+    d.round_rect(x + 6, y + 8, w, h, 12, rgba(0x000000, 120), rgba(0x000000, 60));
+    d.round_rect(x, y, w, h, 12, rgba(0x20242C, 252), rgba(0x15171C, 252));
+    d.round_frame(x, y, w, h, 12, 1.5f, rgba(0xFF6A5A, 130));
+    d.disc(x + pad + 7, y + 32, 7, rgba(0xFF6A5A), rgba(0xFF6A5A));
+    d.text(x + pad + 24, y + 24, 2, kText, title_);
+
+    float cy = y + 70;
+    int cmd_id = 0;
+    for (const Laid &l : laid) {
+        if (!l.b->command) {
+            for (const std::string &t : l.lines) { d.text(x + pad, cy, kNoticeText, rgba(0xC8CDD8), t); cy += line_h; }
+            if (l.b->text.empty()) cy += line_h * 0.6f;
+            continue;
+        }
+        float bh = l.h - 10;
+        d.round_rect(x + pad, cy, inner, bh, 6, rgba(0x0A0B0E), rgba(0x0A0B0E));
+        d.round_frame(x + pad, cy, inner, bh, 6, 1, rgba(0x2E333D));
+        float ty = cy + 11;
+        d.text(x + pad + 12, ty, kCmdText, rgba(0x5A6070), "$");
+        for (const std::string &t : l.lines) { d.text(x + pad + 30, ty, kCmdText, rgba(0x7FE3A0), t); ty += cmd_line_h; }
+        SDL_FRect br = {x + pad + inner - btn_w - 8, cy + (bh - 30) / 2, btn_w, 30};
+        bool hot = hover_ == cmd_id, done = copied_ == cmd_id && SDL_GetTicks() - copied_at_ < 1500;
+        d.round_rect(br.x, br.y, br.w, br.h, 6, hot ? kAccent : rgba(0x2A3040), hot ? rgba(0x1F9FC0) : rgba(0x22262F));
+        d.text_center(br.x + br.w / 2, br.y + 9, 1.5f, hot ? rgba(0x000000) : done ? rgba(0x7FE3A0) : kText, done ? "Copied" : "Copy");
+        buttons_.push_back({br, cmd_id});
+        cmd_id++;
+        cy += l.h;
+    }
+    if (!log_path_.empty()) {
+        cy += 6;
+        d.text(x + pad, cy, 1.25f, kDim, "Log: " + (log_path_.size() > 100 ? "..." + log_path_.substr(log_path_.size() - 97) : log_path_));
+        cy += 24;
+    }
+
+    // Footer buttons, right-aligned: [Copy all] [Open log] [Close]
+    float fy = y + h - 52, fx = x + w - pad;
+    auto footer = [&](int id, const std::string &label, bool primary) {
+        float bw = Draw::text_width(label, 1.5f) + 36;
+        fx -= bw;
+        SDL_FRect r = {fx, fy, bw, 34};
+        bool hot = hover_ == id, done = copied_ == id && SDL_GetTicks() - copied_at_ < 1500;
+        Color top = hot || primary ? kAccent : rgba(0x2A3040), bot = hot || primary ? rgba(0x1F9FC0) : rgba(0x22262F);
+        d.round_rect(r.x, r.y, r.w, r.h, 7, top, bot);
+        d.text_center(r.x + r.w / 2, r.y + 11, 1.5f, hot || primary ? rgba(0x000000) : kText, done ? "Copied" : label);
+        buttons_.push_back({r, id});
+        fx -= 12;
+    };
+    footer(-1, "Close", true);
+    if (!log_path_.empty()) footer(-2, "Open log", false);
+    if (any_cmd && cmd_id > 1) footer(-3, "Copy all", false);
+    d.text(x + pad, fy + 12, 1.25f, kDim, any_cmd ? "Ctrl+C copies the commands" : "");
+}
+
 }  // namespace gsg

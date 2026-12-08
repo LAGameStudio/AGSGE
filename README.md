@@ -90,10 +90,10 @@ A dot marks the cart now running. While mouse capture drives the trackball, righ
 
 Export runs `tools/build-device.sh` in the background while the cart keeps running, then leaves `gsgrun`, `<cart>.so`, `run-<cart>.sh` and `gsg-leds.txt` in `gsg-data/go/<cart>/`, ready to copy to `/sdcard/bin/<cart>/`.
 
-- **Windows** builds inside WSL2. One-time setup: `wsl --install -d Ubuntu` in an administrator PowerShell, then inside Ubuntu `sudo apt install gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf curl`.
+- **Windows** builds inside WSL2's default distro, or the one named by `GSG_WSL_DISTRO`. One-time setup in PowerShell: `wsl --install -d Ubuntu` (as administrator), then `wsl -u root -e sh -c "apt-get update && apt-get install -y gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf curl"`.
 - **Linux** needs `gcc-arm-linux-gnueabihf`, `binutils-arm-linux-gnueabihf` and `curl`.
 
-First export downloads a glibc 2.23 sysroot and SDL headers into `~/.cache/agsge-device` (inside WSL on Windows). gsgsim explains any missing piece in a dialog and writes a full log to `gsg-data/go/<cart>.export.log`; `gsg-data/go/<cart>.export.sh` repeats the build by hand.
+First export downloads a glibc 2.23 sysroot and SDL headers into `~/.cache/agsge-device` (inside WSL on Windows). gsgsim explains any missing piece in a panel whose commands each have a Copy button and writes a full log to `gsg-data/go/<cart>.export.log`; `gsg-data/go/<cart>.export.sh` repeats the build by hand.
 
 Export finds a cart's source through its source map, `<cart>.gsgsrc`, which `gsg_add_cart()` writes beside every cart it builds ([docs/SDK.md](docs/SDK.md#source-maps)). Without one, gsgsim looks for `<cart>.c` near the cart and under `examples/`, and failing that asks you to pick the main `.c` file once. Export needs AGSGE's `tools/` and `include/` folders beside gsgsim or above it; otherwise set `AGSGE_DIR` to your AGSGE folder.
 

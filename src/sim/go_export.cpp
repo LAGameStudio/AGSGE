@@ -18,7 +18,31 @@ namespace gsg {
 
 namespace {
 
-const char *kApt = "sudo apt update && sudo apt install gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf curl";
+[[maybe_unused]] const char *kApt = "sudo apt update && sudo apt install gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf curl";
+
+#ifdef _WIN32
+// Optional: build in a named WSL distro instead of the default one.
+std::string wsl_distro() { return env_var("GSG_WSL_DISTRO"); }
+
+// Windows: one PowerShell/cmd line that installs the toolchain as root, so no sudo password is asked.
+std::string wsl_install_cmd()
+{
+    std::string d = wsl_distro();
+    return "wsl " + (d.empty() ? std::string() : "-d " + d + " ") +
+           "-u root -e sh -c \"apt-get update && apt-get install -y gcc-arm-linux-gnueabihf "
+           "binutils-arm-linux-gnueabihf curl\"";
+}
+
+#endif
+
+// Native separators for paths shown to the user and written to the script.
+std::string native(std::string p)
+{
+#ifdef _WIN32
+    for (char &c : p) if (c == '/') c = '\\';
+#endif
+    return p;
+}
 
 std::string trim(const std::string &s)
 {
@@ -113,14 +137,14 @@ std::string explain(int code, const std::vector<std::string> &lines, const std::
         tail = lines[i] + "\n" + tail;
         shown++;
     }
-    std::string log = "\n\nFull log: " + plan.log_path;
+    std::string log = "\n\nFull log: " + native(plan.log_path);
     if (!missing.empty())
         return "The ARM cross compiler is not installed (missing: " + missing + ").\n\n" + toolchain_help() + log;
 #ifdef _WIN32
     if (!started)
         return "WSL could not run the export script.\n\nIf WSL has no Linux distribution yet, open PowerShell as "
-               "administrator and run:\n  wsl --install -d Ubuntu\nRestart, open Ubuntu once to create a user, then "
-               "install the compiler there:\n  " + std::string(kApt) + "\n\nWSL said:\n" + tail + log;
+               "administrator and run:\n$ wsl --install -d Ubuntu\nRestart, open Ubuntu once to create a user, then "
+               "install the compiler from PowerShell:\n$ " + wsl_install_cmd() + "\n\nWSL said:\n" + tail + log;
 #else
     (void)started;
 #endif
@@ -132,10 +156,12 @@ std::string explain(int code, const std::vector<std::string> &lines, const std::
 std::string toolchain_help()
 {
 #ifdef _WIN32
-    return "Export for Go builds inside WSL2. Open Ubuntu (WSL) and run:\n  " + std::string(kApt) +
+    std::string d = wsl_distro();
+    return "Export for Go builds inside WSL2 (" + (d.empty() ? std::string("default distro") : d) +
+           "). Install the compiler there from PowerShell or Command Prompt:\n$ " + wsl_install_cmd() +
            "\nThen choose Export for Go again. The first export also downloads a small ARM sysroot and SDL headers.";
 #else
-    return "Install the ARM hard-float cross compiler, for example on Debian or Ubuntu:\n  " + std::string(kApt) +
+    return "Install the ARM hard-float cross compiler, for example on Debian or Ubuntu:\n$ " + std::string(kApt) +
            "\nThen choose Export for Go again. The first export also downloads a small ARM sysroot and SDL headers.";
 #endif
 }
@@ -152,8 +178,16 @@ bool plan_export(const std::string &cart_path, const std::string &data_dir, Expo
     plan.script_path = join_path(plan.go_dir, plan.name + ".export.sh");
     plan.log_path = join_path(plan.go_dir, plan.name + ".export.log");
 
-    for (const std::string &sc : sidecar_paths(plan.cart_path, data_dir))
-        if (read_sidecar(sc, plan)) break;
+    std::string stale;   // a source map whose files are gone, e.g. made on another machine or inside WSL
+    for (const std::string &sc : sidecar_paths(plan.cart_path, data_dir)) {
+        if (!read_sidecar(sc, plan)) continue;
+        for (const std::string &src : plan.sources)
+            if (!file_exists(src)) { stale = "The source map " + native(sc) + " lists " + src + ", which does not exist here."; break; }
+        if (stale.empty()) break;
+        plan.sources.clear();
+        plan.includes.clear();
+        plan.defines.clear();
+    }
 
     if (plan.sources.empty()) {
         std::string s = stem(cart_path), cd = dir_name(plan.cart_path), ed = exe_dir();
@@ -166,6 +200,11 @@ bool plan_export(const std::string &cart_path, const std::string &data_dir, Expo
             if (!plan.sources.empty()) { plan.source_origin = "found by name"; break; }
         }
     }
+    if (plan.sources.empty() && !stale.empty()) {
+        problem = PlanProblem::NoSource;
+        message = stale + "\n\nNo " + stem(cart_path) + ".c was found nearby either.";
+        return false;
+    }
     if (plan.sources.empty()) {
         problem = PlanProblem::NoSource;
         message = "No source found for " + base_name(cart_path) + ".\n\nExport for Go rebuilds a cart from its C "
@@ -175,11 +214,6 @@ bool plan_export(const std::string &cart_path, const std::string &data_dir, Expo
         return false;
     }
     for (const std::string &src : plan.sources) {
-        if (!file_exists(src)) {
-            problem = PlanProblem::NoSource;
-            message = "The source map for " + base_name(cart_path) + " lists " + src + ", which does not exist.";
-            return false;
-        }
         if (extension_lower(src) != ".c") {
             problem = PlanProblem::NotC;
             message = base_name(src) + " is not C. Device carts are built from C sources only: firmware ships an "
@@ -195,6 +229,9 @@ bool plan_export(const std::string &cart_path, const std::string &data_dir, Expo
                   "variable to your AGSGE folder and start gsgsim again.";
         return false;
     }
+    for (std::string *f : {&plan.sdk_dir, &plan.go_dir, &plan.out_dir, &plan.script_path, &plan.log_path}) *f = native(*f);
+    for (std::string &f : plan.sources) f = native(f);
+    for (std::string &f : plan.includes) f = native(f);
     return true;
 }
 
@@ -216,12 +253,7 @@ namespace {
 std::string make_script(const ExportPlan &p)
 {
     // Host path, converted inside the script (wslpath under WSL). Windows paths get one separator style.
-    auto q = [](std::string path) {
-#ifdef _WIN32
-        for (char &c : path) if (c == '/') c = '\\';
-#endif
-        return "\"$(p " + sh_quote(path) + ")\"";
-    };
+    auto q = [](const std::string &path) { return "\"$(p " + sh_quote(native(path)) + ")\""; };
     std::string s;
     s += "#!/bin/sh\n";
     s += "# Generated by gsgsim \"Export for Go\" for " + p.name + ". Re-run from this folder:\n";
@@ -265,11 +297,14 @@ std::vector<std::string> command_for(const ExportPlan &p, std::string &error)
     std::string wsl = n ? std::string(sys, n) + "\\wsl.exe" : "C:\\Windows\\System32\\wsl.exe";
     if (!file_exists(wsl)) {
         error = "Export for Go on Windows builds inside WSL2, which is not installed.\n\nOpen PowerShell as "
-                "administrator and run:\n  wsl --install -d Ubuntu\nRestart, open Ubuntu once to create a user, "
-                "then install the compiler there:\n  " + std::string(kApt);
+                "administrator and run:\n$ wsl --install -d Ubuntu\nRestart, open Ubuntu once to create a user, "
+                "then install the compiler from PowerShell:\n$ " + wsl_install_cmd();
         return {};
     }
-    return {wsl, "-e", "sh", "./" + base_name(p.script_path)};
+    std::vector<std::string> argv = {wsl};
+    if (!wsl_distro().empty()) argv.insert(argv.end(), {"-d", wsl_distro()});
+    argv.insert(argv.end(), {"-e", "sh", "./" + base_name(p.script_path)});
+    return argv;
 #else
     (void)error;
     return {"sh", p.script_path};

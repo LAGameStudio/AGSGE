@@ -60,4 +60,31 @@ private:
     bool open_ = false;
 };
 
+// Modal message panel for errors that need action. Lines starting with "$ " are shell
+// commands, shown in their own box with a Copy button; "Full log: PATH" adds Open log.
+class NoticeDialog {
+public:
+    enum Action { kNone, kClosed, kOpenLog };
+    void open(const std::string &title, const std::string &text);
+    bool is_open() const { return open_; }
+    int handle_event(const SDL_Event &e);
+    void draw(Draw &d, float bound_w, float bound_h) const;
+    const std::string &log_path() const { return log_path_; }
+    // Commands joined by newlines (what Ctrl+C copies).
+    std::string all_commands() const;
+
+private:
+    struct Block { bool command; std::string text; };
+    struct Button { SDL_FRect r; int id; };   // id >= 0: copy command id; -1 close; -2 open log; -3 copy all
+    void press(int id);
+
+    std::string title_, log_path_;
+    std::vector<Block> blocks_;
+    bool open_ = false;
+    int hover_ = -100;
+    int copied_ = -100;
+    uint32_t copied_at_ = 0;
+    mutable std::vector<Button> buttons_;   // laid out by draw()
+};
+
 }  // namespace gsg

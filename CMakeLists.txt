@@ -122,7 +122,10 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
            -P ${CMAKE_SOURCE_DIR}/tests/inputlab_diag.cmake)
   # Export for Go: the cart's sidecar must lead back to its source (no cross compiler needed).
   add_test(NAME export_plan COMMAND gsgsim --data ${_t}/data --export-plan $<TARGET_FILE:lumen>)
-  set_tests_properties(export_plan PROPERTIES PASS_REGULAR_EXPRESSION "examples/lumen/lumen\\.c")
+  # Pass only on a resolved plan: an error message also names the source path.
+  set_tests_properties(export_plan PROPERTIES
+    PASS_REGULAR_EXPRESSION "\n  [^\n]*examples[/\\\\]lumen[/\\\\]lumen\\.c\n.*\noutput "
+    FAIL_REGULAR_EXPRESSION "gsgsim:|does not exist|No source")
   add_test(NAME lumen_aim COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/lumen_aim.cmake)
