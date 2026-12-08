@@ -53,6 +53,8 @@ public:
         host_.breakpoint = &CartMachine::cb_break;
         host_.marker = &CartMachine::cb_marker;
         host_.data_dir = data_dir_.c_str();
+        host_.raw_events = &CartMachine::cb_raw_events;
+        host_.raw_device_name = &CartMachine::cb_raw_device_name;
     }
 
     ~CartMachine() override
@@ -77,6 +79,7 @@ public:
     void run_frame(const gsg_input &in) override
     {
         Activate a(this);
+        synthesize_raw(in);
         cart_->frame(&host_, state_.data(), &in);
         frame_count++;
     }
@@ -257,7 +260,63 @@ private:
         return true;
     }
 
+    // ---- synthetic raw events --------------------------------------------
+    // A simulator has no evdev, so it reports what gsgrun would read on
+    // hardware for this frame's input: same codes, same devices, flagged
+    // GSG_RAW_SYNTHETIC. Derived from `in` alone, so replay stays exact.
+    enum { SIM_KEYS, SIM_BALL, SIM_VOLUME };
+    void synthesize_raw(const gsg_input &in)
+    {
+        static const uint16_t btn_code[GSG_BTN_COUNT] = {103, 108, 105, 106, 305, 307, 304, 308,
+                                                         306, 309, 312, 313, 316, 311, 102, GSG_RAW_CODE_UNKNOWN};
+        static const uint16_t key_code[GSG_KEYPAD_COUNT] = {82, 79, 80, 81, 75, 76, 77, 71, 72, 73, 10, 11};
+        static const uint16_t aux_code[GSG_AUX_COUNT] = {317, 318, 114, 115, 272, 273, 274};
+        static const uint8_t aux_dev[GSG_AUX_COUNT] = {SIM_KEYS, SIM_KEYS, SIM_VOLUME, SIM_VOLUME,
+                                                       SIM_BALL, SIM_BALL, SIM_BALL};
+        raw_.clear();
+        uint32_t t = (uint32_t)(frame_count * 16667u);
+        auto push = [&](int dev, uint16_t type, uint16_t code, int32_t value) {
+            gsg_raw_event e;
+            e.time_us = t;
+            e.type = type;
+            e.code = code;
+            e.value = value;
+            e.device = (uint16_t)dev;
+            e.source = dev == SIM_KEYS ? GSG_RAW_SRC_KEYS : dev == SIM_BALL ? GSG_RAW_SRC_TRACKBALL
+                                       : GSG_RAW_SRC_VOLUME;
+            e.flags = GSG_RAW_MAPPED | GSG_RAW_SYNTHETIC;
+            raw_.push_back(e);
+        };
+        uint32_t edges = in.pressed | in.released;
+        // On hardware a trackball click arrives as BTN_LEFT alone; host derives A from it.
+        uint32_t ball_a = (in.aux_pressed | in.aux_released) & GSG_AUX_BALL_LEFT ? GSG_BTN_A : 0;
+        for (int i = 0; i < GSG_BTN_COUNT; i++)
+            if ((edges & ~ball_a) & (1u << i)) push(SIM_KEYS, 1, btn_code[i], (in.pressed >> i) & 1);
+        for (int i = 0; i < GSG_KEYPAD_COUNT; i++)
+            if ((in.keys_pressed | in.keys_released) & (1u << i)) push(SIM_KEYS, 1, key_code[i], (in.keys_pressed >> i) & 1);
+        for (int i = 0; i < GSG_AUX_COUNT; i++)
+            if ((in.aux_pressed | in.aux_released) & (1u << i)) push(aux_dev[i], 1, aux_code[i], (in.aux_pressed >> i) & 1);
+        if (in.trackball_dx) push(SIM_BALL, 2, 2 /* REL_Z */, in.trackball_dx);
+        if (in.trackball_dy) push(SIM_BALL, 2, 3 /* REL_RX */, in.trackball_dy);
+        // Built-in spinner: signed REL_X detents on agpio-keys; gsgrun adds 512 per detent.
+        if (in.paddle_delta) {
+            int32_t det = (in.paddle_delta + (in.paddle_delta > 0 ? 256 : -256)) / 512;
+            push(SIM_KEYS, 2, 0 /* REL_X */, det ? det : (in.paddle_delta > 0 ? 1 : -1));
+        }
+    }
+
     // ---- host callbacks ----
+    static int cb_raw_events(const gsg_raw_event **events)
+    {
+        if (!events) return 0;
+        *events = g_active && !g_active->raw_.empty() ? g_active->raw_.data() : nullptr;
+        return g_active ? (int)g_active->raw_.size() : 0;
+    }
+    static const char *cb_raw_device_name(int device)
+    {
+        static const char *names[] = {"sim agpio-keys", "sim XC Track Ball", "sim zadc-keys"};
+        return device >= 0 && device < 3 ? names[device] : nullptr;
+    }
     static void cb_audio(const int16_t *s, int frames)
     {
         if (!g_active || !s || frames <= 0) return;
@@ -305,6 +364,7 @@ private:
     std::vector<uint8_t> state_;
     std::vector<int16_t> audio_;
     std::vector<Watch> watches_;
+    std::vector<gsg_raw_event> raw_;
     uint8_t leds_[GSG_LED_COUNT];
     int64_t loaded_mtime_ = -1, pending_mtime_ = -1, pending_size_ = -1;
     int generation_ = 0;

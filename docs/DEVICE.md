@@ -69,6 +69,8 @@ Please send probe output back so AGSGE can ship verified defaults.
 
 gsgrun reads buttons, keypad and spinner from `agpio-keys` through evdev. It accepts D-pad key codes and hat axes, and merges held inputs from each controller. It opens the built-in XC Track Ball exclusively and reads the wireless LiteStar trackball axes without taking over the receiver. It passes volume keys to `amixer` and rescans every two seconds for devices that appear after startup.
 
+gsgrun also opens input devices it does not recognise, reading them passively without a grab. Their events reach carts only through `host->raw_events()`, which lets [Input Lab](INPUTLAB.md) show the code of an undocumented control such as Coin.
+
 On the Go, brightness on `key_led13` also powers the built-in USB trackball. gsgrun keeps the light at a nonzero level while the cart runs and restores the previous brightness when it exits. A request to turn this light off dims it during gameplay.
 
 ## Troubleshooting

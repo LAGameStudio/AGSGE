@@ -40,7 +40,8 @@ void usage()
         "  --screenshot FILE    with --headless: save last frame as BMP\n"
         "  --screen-only        start with bare 1024x600 view\n"
         "  --inspector          start with inspector panel open\n"
-        "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, ball=12,-4, key=5\n"
+        "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, ball=12,-4, key=5,\n"
+        "                       thumbl, thumbr, volup, voldown, ballleft, ballright, ballmid\n"
         "  --input F-G:SPEC     hold buttons/keys in SPEC from frame F through frame G\n"
         "  --exit-after N       quit after N machine frames\n"
         "  --ui-shot FILE       save whole window as BMP when quitting\n"
@@ -60,7 +61,9 @@ void print_keys()
         "  Keypad 0-9       number row or numpad;  * = [ or numpad *,  # = ] or numpad /\n"
         "  Paddle           mouse wheel, , and . keys, drag knob, gamepad left stick\n"
         "  Trackball        middle-click to capture mouse (Esc releases), drag ball, gamepad right stick\n"
-        "  Volume           - and =\n"
+        "  Volume           - and =  (also reported to carts as volume keys)\n"
+        "  Thumb L / R      F, G  (BTN_THUMBL/R; physical control unconfirmed)\n"
+        "  Trackball keys   with mouse captured: left = A + ball left, right = B + ball right\n"
         "  Any control      click or hold it on device skin\n"
         "Debugger\n"
         "  F1 inspector   F2 pause   F3 step frame   F4 slow motion   ` (hold) fast forward\n"
@@ -76,6 +79,7 @@ struct ScriptEvent {
     uint64_t frame, last;
     uint32_t buttons = 0;
     uint16_t keys = 0;
+    uint16_t aux = 0;
     bool set_paddle = false;
     int32_t paddle = 0, dx = 0, dy = 0;
 };
@@ -95,6 +99,8 @@ bool parse_script(const std::string &arg, ScriptEvent &ev)
     std::string rest = arg.substr(colon + 1);
     static const char *names[GSG_BTN_COUNT] = {"up", "down", "left", "right", "a", "b", "x", "y", "l1", "r1",
                                                "l2", "r2", "select", "start", "home", "coin"};
+    static const char *aux_names[GSG_AUX_COUNT] = {"thumbl", "thumbr", "voldown", "volup",
+                                                   "ballleft", "ballright", "ballmid"};
     size_t pos = 0;
     while (pos <= rest.size()) {
         size_t plus = rest.find('+', pos);
@@ -102,6 +108,8 @@ bool parse_script(const std::string &arg, ScriptEvent &ev)
         bool ok = false;
         for (int i = 0; i < GSG_BTN_COUNT; i++)
             if (tok == names[i]) { ev.buttons |= 1u << i; ok = true; }
+        for (int i = 0; i < GSG_AUX_COUNT; i++)
+            if (tok == aux_names[i]) { ev.aux |= (uint16_t)(1u << i); ok = true; }
         if (tok.rfind("paddle=", 0) == 0) { ev.set_paddle = true; ev.paddle = atoi(tok.c_str() + 7); ok = true; }
         if (tok.rfind("ball=", 0) == 0) { ok = sscanf(tok.c_str() + 5, "%d,%d", &ev.dx, &ev.dy) == 2; }
         if (tok.rfind("key=", 0) == 0) {
@@ -121,7 +129,7 @@ bool parse_script(const std::string &arg, ScriptEvent &ev)
 void apply_script(const std::vector<ScriptEvent> &script, uint64_t frame, gsg::RawInput &raw, int32_t &paddle)
 {
     for (const ScriptEvent &ev : script) {
-        if (frame >= ev.frame && frame <= ev.last) { raw.held |= ev.buttons; raw.keys |= ev.keys; }
+        if (frame >= ev.frame && frame <= ev.last) { raw.held |= ev.buttons; raw.keys |= ev.keys; raw.aux |= ev.aux; }
         if (frame == ev.frame) {
             if (ev.set_paddle) paddle = ev.paddle;
             raw.trackball_dx += ev.dx;
@@ -293,6 +301,7 @@ private:
     RawInput raw_;
     uint32_t mouse_buttons_ = 0;   // from clicking skin
     uint16_t mouse_keys_ = 0;
+    uint16_t mouse_aux_ = 0;       // trackball buttons while mouse is captured
     bool drag_paddle_ = false, drag_ball_ = false, captured_ = false;
     float drag_last_x_ = 0, drag_last_y_ = 0, drag_angle_ = 0;
     int32_t paddle_ = 0;
@@ -487,8 +496,8 @@ void App::handle_event(const SDL_Event &e)
         }
         if (captured_) {
             // Captured: mouse buttons act as A / B (fire on trackball games)
-            if (e.button.button == SDL_BUTTON_LEFT) mouse_buttons_ |= GSG_BTN_A;
-            if (e.button.button == SDL_BUTTON_RIGHT) mouse_buttons_ |= GSG_BTN_B;
+            if (e.button.button == SDL_BUTTON_LEFT) { mouse_buttons_ |= GSG_BTN_A; mouse_aux_ |= GSG_AUX_BALL_LEFT; }
+            if (e.button.button == SDL_BUTTON_RIGHT) { mouse_buttons_ |= GSG_BTN_B; mouse_aux_ |= GSG_AUX_BALL_RIGHT; }
             break;
         }
         if (screen_only_ || e.button.button != SDL_BUTTON_LEFT) break;
@@ -508,10 +517,14 @@ void App::handle_event(const SDL_Event &e)
     case SDL_MOUSEBUTTONUP:
         if (e.button.button == SDL_BUTTON_LEFT) {
             mouse_buttons_ &= captured_ ? ~(uint32_t)GSG_BTN_A : 0;
+            mouse_aux_ &= (uint16_t)~GSG_AUX_BALL_LEFT;
             mouse_keys_ = 0;
             drag_paddle_ = drag_ball_ = false;
         }
-        if (e.button.button == SDL_BUTTON_RIGHT) mouse_buttons_ &= ~(uint32_t)GSG_BTN_B;
+        if (e.button.button == SDL_BUTTON_RIGHT) {
+            mouse_buttons_ &= ~(uint32_t)GSG_BTN_B;
+            mouse_aux_ &= (uint16_t)~GSG_AUX_BALL_RIGHT;
+        }
         break;
     case SDL_MOUSEMOTION:
         if (captured_) {
@@ -550,6 +563,11 @@ void App::update_host_input()
         held |= key_to_button(k);
         keys |= key_to_keypad(k);
     }
+    uint16_t aux = mouse_aux_;
+    if (ks[SDL_SCANCODE_F]) aux |= GSG_AUX_THUMBL;
+    if (ks[SDL_SCANCODE_G]) aux |= GSG_AUX_THUMBR;
+    if (ks[SDL_SCANCODE_MINUS]) aux |= GSG_AUX_VOL_DOWN;
+    if (ks[SDL_SCANCODE_EQUALS]) aux |= GSG_AUX_VOL_UP;
     if (ks[SDL_SCANCODE_COMMA]) paddle_ -= 700;
     if (ks[SDL_SCANCODE_PERIOD]) paddle_ += 700;
 
@@ -582,6 +600,7 @@ void App::update_host_input()
     paddle_ = std::max(-32768, std::min(32767, paddle_));
     raw_.held = held;
     raw_.keys = keys;
+    raw_.aux = aux;
     raw_.paddle = paddle_;
 }
 
@@ -775,6 +794,13 @@ void App::draw_inspector(float x, float y, float w, float h)
     for (int i = 0; i < 12; i++) kp += (last_in_.keys_held & (1u << i)) ? kn[i] : '.';
     snprintf(buf, sizeof buf, "  ball %+4d %+4d  paddle %+6d", last_in_.trackball_dx, last_in_.trackball_dy, last_in_.paddle);
     line(kp + buf, hi, 1.25f);
+    std::string ax = "aux ";
+    static const char *an[GSG_AUX_COUNT] = {"thL", "thR", "vol-", "vol+", "bL", "bR", "bM"};
+    for (int i = 0; i < GSG_AUX_COUNT; i++) {
+        ax += (last_in_.aux_held & (1u << i)) ? an[i] : std::string(strlen(an[i]), '.');
+        ax += ' ';
+    }
+    line(ax, dim, 1.25f);
 
     // LEDs
     if (const uint8_t *l = m_->leds()) {

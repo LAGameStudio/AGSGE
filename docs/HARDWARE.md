@@ -49,6 +49,8 @@ Research date: 8 December 2026.
 | Volume rocker | `zadc-keys` | `KEY_VOLUMEDOWN` (114) / `KEY_VOLUMEUP` (115) | Verified |
 | Spinner (SDK paddle) | `agpio-keys` | Signed `REL_X` detents in firmware key mode 25 | Verified on hardware |
 | Coin / credit button | unknown | unknown | **Unconfirmed** |
+| Thumb L / Thumb R | `agpio-keys` | `BTN_THUMBL` (317) / `BTN_THUMBR` (318) | **Unconfirmed**: in [jtek]'s button map as "left/right stick" with no named physical control |
+| Trackball buttons | trackball device | `BTN_LEFT` (272), `BTN_RIGHT` (273), `BTN_MIDDLE` (274) | **Unconfirmed**: [jtek] handles them for menus; physical buttons unnamed |
 | SmartGlow lights | `/sys/class/leds/key_ledN/brightness` | `key_led13` controls trackball light and power | Verified on hardware. Other indices can be identified with the LED probe. |
 
 Notes that matter when writing input code:
@@ -77,8 +79,8 @@ Reviewers ran Genesis, SNES, Lynx and Neo Geo Pocket Color ROMs from microSD, wh
 
 ## Gaps and how to close them
 
-1. **Coin**: run the generated cart launcher with `--probe` and report the device name and key code, if a Coin control is available.
-2. **SmartGlow mapping**: `gsgrun --probe` lights each `/sys/class/leds` entry in turn; note which control glows and fill in `tools/gsg-leds.txt`.
+1. **Coin, thumb and trackball buttons**: run [Input Lab](INPUTLAB.md) and fill in [INPUTLAB-CHECKLIST.md](INPUTLAB-CHECKLIST.md); its raw event page names the device and code of anything gsgrun does not recognise. Launcher `--probe` output gives the same facts as text.
+2. **SmartGlow mapping**: `gsgrun --probe` lights each `/sys/class/leds` entry in turn; note which control glows, fill in `tools/gsg-leds.txt`, then confirm on Input Lab's lights page.
 3. **SoC and RAM**: `cat /proc/cpuinfo` and `free -m` over SSH would settle them.
 4. AtariAge forum threads on custom firmware likely hold more detail, but their bot protection blocked automated reading during research; read [main CFW thread][aa] by hand.
 
