@@ -115,4 +115,4 @@ gsgsim --headless 600 --input 60:start --input 120:a+left --input 200:paddle=900
 gsgsim --headless 600 --replay run.gsgrec --screenshot replay.bmp mygame.so
 ```
 
-`--input F:SPEC` presses buttons for two frames starting at frame F; specs combine with `+`. After a headless run, gsgsim prints every watch value, which makes simple assertions possible from a shell script. `tests/replay_check.cmake` shows a complete determinism test.
+`--input F:SPEC` presses buttons for two frames starting at frame F; `--input F-G:SPEC` holds them from frame F through frame G; specs combine with `+`. After a headless run, gsgsim prints every watch value, which makes simple assertions possible from a shell script. `tests/replay_check.cmake` shows a complete determinism test, and `tests/lumen_aim.cmake` asserts on watch values.

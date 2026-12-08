@@ -39,7 +39,7 @@ A homebrew author needs the device's *contract* instead: its screen, controls, l
 | **libretro host** | Runs the same kind of cores firmware uses, with device controls mapped in, so Atari 2600, 5200 and 7800 homebrew can be tested with paddle and keypad. |
 | **gsgrun** | Device runner for ARMv7 Linux. Reads device input codes directly, drives SmartGlow lights, and offers a probe mode for mapping controls nobody has documented yet. |
 | **Device toolchain** | `tools/build-device.sh` links against glibc 2.23 so binaries start on firmware that ships glibc 2.24. |
-| **Lumen** | A complete demo game in which paddle turns a shield, trackball aims, A fires and keypad keys trigger area attacks. |
+| **Lumen** | A complete demo game in which paddle (or L1/R1) turns a shield, trackball (or D-pad) aims, A fires and keypad keys trigger area attacks. |
 | **Tests** | `ctest` builds a libretro test core and proves that a replay matches its live run byte for byte. |
 
 ## Quick start

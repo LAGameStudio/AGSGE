@@ -41,6 +41,7 @@ void usage()
         "  --screen-only        start with bare 1024x600 view\n"
         "  --inspector          start with inspector panel open\n"
         "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, ball=12,-4, key=5\n"
+        "  --input F-G:SPEC     hold buttons/keys in SPEC from frame F through frame G\n"
         "  --exit-after N       quit after N machine frames\n"
         "  --ui-shot FILE       save whole window as BMP when quitting\n"
         "  --keys               print host key bindings\n",
@@ -69,9 +70,10 @@ void print_keys()
 }
 
 // Scripted input: "--input 120:start", "--input 300:a+left", "--input 200:paddle=9000",
-// "--input 210:ball=12,-4", "--input 400:key=5". Buttons hold for 2 frames.
+// "--input 210:ball=12,-4", "--input 400:key=5". Buttons hold for 2 frames,
+// or for a whole range with "--input 100-160:left" (frames 100..160 inclusive).
 struct ScriptEvent {
-    uint64_t frame;
+    uint64_t frame, last;
     uint32_t buttons = 0;
     uint16_t keys = 0;
     bool set_paddle = false;
@@ -82,7 +84,14 @@ bool parse_script(const std::string &arg, ScriptEvent &ev)
 {
     size_t colon = arg.find(':');
     if (colon == std::string::npos) return false;
-    ev.frame = strtoull(arg.c_str(), nullptr, 10);
+    char *end = nullptr;
+    ev.frame = strtoull(arg.c_str(), &end, 10);
+    ev.last = ev.frame + 1;
+    if (end && *end == '-') {
+        ev.last = strtoull(end + 1, &end, 10);
+        if (ev.last < ev.frame) return false;
+    }
+    if (end != arg.c_str() + colon) return false;
     std::string rest = arg.substr(colon + 1);
     static const char *names[GSG_BTN_COUNT] = {"up", "down", "left", "right", "a", "b", "x", "y", "l1", "r1",
                                                "l2", "r2", "select", "start", "home", "coin"};
@@ -112,7 +121,7 @@ bool parse_script(const std::string &arg, ScriptEvent &ev)
 void apply_script(const std::vector<ScriptEvent> &script, uint64_t frame, gsg::RawInput &raw, int32_t &paddle)
 {
     for (const ScriptEvent &ev : script) {
-        if (frame >= ev.frame && frame < ev.frame + 2) { raw.held |= ev.buttons; raw.keys |= ev.keys; }
+        if (frame >= ev.frame && frame <= ev.last) { raw.held |= ev.buttons; raw.keys |= ev.keys; }
         if (frame == ev.frame) {
             if (ev.set_paddle) paddle = ev.paddle;
             raw.trackball_dx += ev.dx;
