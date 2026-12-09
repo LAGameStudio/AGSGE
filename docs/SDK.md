@@ -50,7 +50,7 @@ Buttons: `GSG_BTN_UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, 
 
 `aux_held`, `aux_pressed` and `aux_released` report thumb buttons, volume keys and trackball buttons; see [Diagnostic inputs](#diagnostic-inputs).
 
-gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in paddle is an endless spinner: read `paddle_delta` for movement, and treat `paddle` as an angle only if wrap-around suits the game. Each launcher sets the firmware key mode the game declares (`gsg:key-mode N` in its source, default 25) and restores the previous mode on exit; see [INPUT-MODES.md](INPUT-MODES.md). Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
+gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in paddle is an endless spinner: read `paddle_delta` for movement, and treat `paddle` as an angle only if wrap-around suits the game. Each launcher sets the firmware key mode the game declares (`gsg:key-mode N` in its source, default 12) and restores the previous mode on exit; see [INPUT-MODES.md](INPUT-MODES.md). Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
 
 ## Diagnostic inputs
 
@@ -163,4 +163,4 @@ gsgsim --headless 600 --input 60:start --input 120:a+left --input 200:paddle=900
 gsgsim --headless 600 --replay run.gsgrec --screenshot replay.bmp mygame.so
 ```
 
-`--input F:SPEC` presses buttons for two frames starting at frame F; `--input F-G:SPEC` holds them from frame F through frame G; specs combine with `+`. Auxiliary inputs use names `thumbl`, `thumbr`, `volup`, `voldown`, `ballleft`, `ballright` and `ballmid`. After a headless run, gsgsim prints every watch value, which makes simple assertions possible from a shell script. `tests/replay_check.cmake` shows a complete determinism test, and `tests/lumen_aim.cmake` and `tests/inputlab_diag.cmake` assert on watch values.
+`--input F:SPEC` presses buttons for two frames starting at frame F; `--input F-G:SPEC` holds them from frame F through frame G; specs combine with `+`. Auxiliary inputs use names `thumbl`, `thumbr`, `volup`, `voldown`, `ballleft`, `ballright` and `ballmid`; `spin=N` turns the spinner N detents per frame. `--key-mode 12|18|21|25` simulates a firmware key mode (default 12): mode 25 silences the keypad and reports the spinner as `REL_X`; modes 18 and 21 keep the keypad and switch the spinner off. After a headless run, gsgsim prints every watch value, which makes simple assertions possible from a shell script. `tests/replay_check.cmake` shows a complete determinism test, and `tests/lumen_aim.cmake` and `tests/inputlab_diag.cmake` assert on watch values.

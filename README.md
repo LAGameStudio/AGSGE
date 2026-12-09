@@ -18,6 +18,7 @@ AGSGE is a simulator, debugger and homebrew SDK for Atari GameStation Go. It run
 - [Run Atari ROMs through libretro cores](#run-atari-roms-through-libretro-cores)
 - [Project status](#project-status)
 - [Repository layout](#repository-layout)
+- [Credits](#credits)
 - [License](#license)
 
 ## Why a simulator, not a CPU emulator
@@ -82,9 +83,10 @@ Right-click anywhere in gsgsim (or press the Menu key) for its menu:
 | Lumen | Switch to Lumen, the demo game. |
 | Export for Go... | Rebuild the loaded cart from its C source as a device cart for community firmware. Asks first: export to `gsg-data/go/<cart>/`, or choose a folder. |
 | Open export folder | Show that folder after a successful export. |
+| Input Mode | Submenu: pick the firmware key mode to simulate. Mode 12 (default) sends spinner and keypad; mode 25 sends the spinner as `REL_X` and silences the keypad; modes 18 and 21 keep the keypad and switch the spinner off. All four match hardware. Same as `--key-mode N`. |
 | Reset | Same as F10. |
 
-A dot marks the cart now running. While mouse capture drives the trackball, right-click is still B; press Esc to release the mouse first.
+A check mark marks the cart now running and the active input mode. While mouse capture drives the trackball, right-click is still B; press Esc to release the mouse first.
 
 #### Export for Go
 
@@ -280,8 +282,8 @@ Version 0.1.0.
 | Windows build (MinGW-w64) | Compiles cleanly; needs a first run on real Windows |
 | Visual Studio and Clang builds | Expected to work, not yet tried |
 | Device binaries | Lumen runs on GameStation Go with community firmware |
-| Device controls | Built-in trackball, spinner and D-pad supported. Coin and remaining light mappings can be probed with the cart launcher's `--probe` option or Input Lab. |
-| Input Lab on hardware | Builds for device; awaiting an owner's run of [INPUTLAB-CHECKLIST.md](docs/INPUTLAB-CHECKLIST.md) |
+| Device controls | Built-in trackball, spinner, keypad and D-pad supported. Launchers select firmware key mode 12, which sends spinner and keypad together. Coin and remaining light mappings can be probed with the cart launcher's `--probe` option or Input Lab. |
+| Input Lab on hardware | Run on a real GameStation Go by JD Video Game Productions; key-mode sweep results in [docs/INPUT-MODES.md](docs/INPUT-MODES.md) |
 
 Reports from real hardware are the most valuable contribution right now. Please open an issue with `gsgrun --probe` output.
 
@@ -297,8 +299,13 @@ templates/        starter project for your own game
 tests/            libretro test core, replay determinism, Lumen aim and Input Lab checks
 tools/            build-device.sh, make-sysroot.sh, gsg-leds.txt
 cmake/            AGSGECart.cmake (gsg_add_cart, source maps), MinGW-w64 cross toolchain
-docs/             HARDWARE.md, SDK.md, DEVICE.md, INPUTLAB.md, INPUTLAB-CHECKLIST.md
+docs/             HARDWARE.md, SDK.md, DEVICE.md, INPUT-MODES.md, INPUTLAB.md, INPUTLAB-CHECKLIST.md
 ```
+
+## Credits
+
+- **[JD Video Game Productions](https://jdvideogameproductions.ca/)**: input testing on real GameStation Go hardware. Their Input Lab runs found the endless spinner and confirmed key mode 12, which sends spinner and keypad together.
+- **jameeldebeer**: real-device controller fixes for the trackball, spinner and D-pad (PR 4).
 
 ## License
 

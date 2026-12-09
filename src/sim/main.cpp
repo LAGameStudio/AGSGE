@@ -43,6 +43,7 @@ void usage()
         "  --headless N         run N frames without a window, then exit\n"
         "  --screenshot FILE    with --headless: save last frame as BMP\n"
         "  --screen-only        start with bare 1024x600 view\n"
+        "  --key-mode N         simulate firmware key mode 12 (default), 18, 21 or 25\n"
         "  --inspector          start with inspector panel open\n"
         "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, spin=-1, ball=12,-4, key=5,\n"
         "                       thumbl, thumbr, volup, voldown, ballleft, ballright, ballmid\n"
@@ -169,7 +170,36 @@ struct Options {
     bool screen_only = false, inspector = false;
     bool export_go = false, export_plan = false;
     std::string export_to;
+    int key_mode = 12;   // simulated firmware key mode (docs/INPUT-MODES.md)
 };
+
+// Firmware key modes gsgsim simulates (docs/INPUT-MODES.md), all verified on hardware:
+// 12 sends spinner (ABS_Z position) and keypad; 18 and 21 send the keypad, no spinner;
+// 25 sends spinner (REL_X), keypad silent.
+struct KeyModeInfo { int mode; const char *label, *hint; };
+const KeyModeInfo kKeyModes[] = {
+    {12, "Mode 12", "spinner + keypad"},
+    {18, "Mode 18", "keypad, no spinner"},
+    {21, "Mode 21", "keypad, no spinner"},
+    {25, "Mode 25", "spinner, no keypad"},
+};
+
+bool key_mode_known(int mode)
+{
+    for (const KeyModeInfo &k : kKeyModes)
+        if (k.mode == mode) return true;
+    return false;
+}
+
+// paddle: the caller's spinner accumulator; held: the paddle value last delivered.
+// In a mode without a spinner, the accumulator stays where it was, so the spinner
+// neither moves nor jumps when the mode changes back.
+void apply_key_mode(int mode, gsg::RawInput &raw, int32_t &paddle, int32_t held)
+{
+    raw.paddle_position = mode != 25;   // mode 25 reports REL_X detents
+    if (mode == 25) raw.keys = 0;       // keypad is silent in mode 25
+    if (mode == 18 || mode == 21) paddle = raw.paddle = held;   // spinner switched off
+}
 
 bool parse_args(int argc, char **argv, Options &o)
 {
@@ -190,6 +220,12 @@ bool parse_args(int argc, char **argv, Options &o)
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
         else if (a == "--headless") { std::string n; if (!next(n)) return false; o.headless = atol(n.c_str()); }
         else if (a == "--screen-only") o.screen_only = true;
+        else if (a == "--key-mode") {
+            std::string n;
+            if (!next(n)) return false;
+            o.key_mode = atoi(n.c_str());
+            if (!key_mode_known(o.key_mode)) { fprintf(stderr, "--key-mode must be 12, 18, 21 or 25\n"); return false; }
+        }
         else if (a == "--input") {
             std::string v;
             ScriptEvent ev;
@@ -256,13 +292,15 @@ int run_headless(Options &o)
     }
     InputBuilder ib;
     RawInput raw;
-    int32_t paddle = 0;
+    int32_t paddle = 0, last_paddle = 0;
     std::vector<int16_t> audio;
     size_t audio_samples = 0;
     for (long i = 0; i < o.headless; i++) {
         raw = RawInput();
         apply_script(o.script, m->frame_count, raw, paddle);
+        apply_key_mode(o.key_mode, raw, paddle, last_paddle);
         gsg_input in = replay && (size_t)i < rec.inputs.size() ? rec.inputs[i] : ib.build(raw, m->frame_count);
+        last_paddle = in.paddle;
         if (!o.record.empty()) out.inputs.push_back(in);
         m->run_frame(in);
         audio.clear();
@@ -330,7 +368,7 @@ private:
     }
 
     // Right-click menu
-    enum MenuId { kLoadFrom = 1, kDiagnostic, kLumen, kExport, kOpenExport, kReset };
+    enum MenuId { kLoadFrom = 1, kDiagnostic, kLumen, kExport, kOpenExport, kReset, kKeyModeBase = 100 };
     bool modal() const { return menu_.is_open() || prompt_.is_open() || notice_.is_open(); }
     void open_menu(float x, float y);
     void menu_choose(int id);
@@ -756,6 +794,7 @@ void App::tick_machine(bool rewinding)
             apply_script(opt_.script, m_->frame_count, r, p);
             if (p != paddle_) { paddle_ = p; r.paddle = p; }
         }
+        apply_key_mode(opt_.key_mode, r, paddle_, last_in_.paddle);
         in = ib_.build(r, m_->frame_count);
     }
     raw_.trackball_dx = raw_.trackball_dy = 0;
@@ -855,6 +894,18 @@ void App::open_menu(float x, float y)
 #endif
     if (!last_export_dir_.empty()) item(kOpenExport, "Open export folder", "", true);
     sep();
+    MenuItem modes;
+    modes.label = "Input Mode";
+    modes.hint = "mode " + std::to_string(opt_.key_mode);
+    for (const KeyModeInfo &k : kKeyModes) {
+        MenuItem it;
+        it.id = kKeyModeBase + k.mode;
+        it.label = k.label;
+        it.hint = k.hint;
+        it.checked = k.mode == opt_.key_mode;
+        modes.sub.push_back(it);
+    }
+    items.push_back(modes);
     item(kReset, "Reset", "F10", true);
 
     int lw, lh;
@@ -873,6 +924,16 @@ void App::menu_choose(int id)
         if (!open_folder(last_export_dir_)) status("open " + last_export_dir_ + " in your file manager", 5000);
         break;
     case kReset: m_->reset(); rewind_.clear(); rewind_bytes_ = 0; status("reset"); break;
+    default:
+        if (id > kKeyModeBase && key_mode_known(id - kKeyModeBase)) {
+            opt_.key_mode = id - kKeyModeBase;
+            status(opt_.key_mode == 12   ? "input mode 12: spinner reports ABS_Z positions, keypad works"
+                   : opt_.key_mode == 25 ? "input mode 25: spinner reports REL_X detents, keypad silent"
+                                         : "input mode " + std::to_string(opt_.key_mode) +
+                                               ": keypad works, spinner off",
+                   5000);
+        }
+        break;
     }
 }
 

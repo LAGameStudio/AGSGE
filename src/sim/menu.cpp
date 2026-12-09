@@ -25,7 +25,9 @@ void ContextMenu::open(std::vector<MenuItem> items, float x, float y, float boun
         label_w = std::max(label_w, Draw::text_width(it.label, s));
         hint_w = std::max(hint_w, Draw::text_width(it.hint, 1.5f));
     }
-    w_ = kPadX + 18 + label_w + (hint_w > 0 ? kGap + hint_w : 0) + kPadX;
+    bool any_sub = false;
+    for (const MenuItem &it : items_) any_sub |= !it.sub.empty();
+    w_ = kPadX + 18 + label_w + (hint_w > 0 ? kGap + hint_w : 0) + (any_sub ? 16.f + (hint_w > 0 ? 0 : kGap) : 0) + kPadX;
     h_ = cy + kPadY;
     x_ = std::max(4.f, std::min(x, bound_w - w_ - 4));
     y_ = std::max(4.f, std::min(y, bound_h - h_ - 4));
@@ -34,6 +36,24 @@ void ContextMenu::open(std::vector<MenuItem> items, float x, float y, float boun
     opened_at_ = SDL_GetTicks();
     open_mx_ = x;
     open_my_ = y;
+    bound_w_ = bound_w;
+    bound_h_ = bound_h;
+    child_of_ = -1;
+    if (child_) child_->close();
+}
+
+// Opens item i's submenu beside it: to the right, or to the left when there is no room.
+void ContextMenu::open_sub(int i, bool keyboard)
+{
+    if (i < 0 || items_[i].sub.empty() || !items_[i].enabled) return;
+    if (sub_open() && child_of_ == i) return;
+    if (!child_) child_.reset(new ContextMenu);
+    float ry = y_ + rows_[i].y - kPadY;
+    child_->open(items_[i].sub, x_ + w_ - 6, ry, bound_w_, bound_h_);
+    if (child_->x_ < x_ + w_ - 6) child_->x_ = std::max(4.f, x_ - child_->w_ + 6);
+    child_->open_mx_ = child_->open_my_ = -1e6f;   // its first click is always a choice
+    if (keyboard) child_->move_hover(1);
+    child_of_ = i;
 }
 
 int ContextMenu::item_at(float x, float y) const
@@ -62,13 +82,39 @@ void ContextMenu::move_hover(int dir)
 int ContextMenu::handle_event(const SDL_Event &e)
 {
     if (!open_) return 0;
+    // An open submenu takes the pointer while it is over it, and the keyboard.
+    if (sub_open()) {
+        bool over_child = false, key = e.type == SDL_KEYDOWN;
+        if (e.type == SDL_MOUSEMOTION) over_child = child_->contains((float)e.motion.x, (float)e.motion.y);
+        if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)
+            over_child = child_->contains((float)e.button.x, (float)e.button.y);
+        if (key && (e.key.keysym.sym == SDLK_LEFT || e.key.keysym.sym == SDLK_ESCAPE)) {
+            child_->close();
+            return 0;
+        }
+        if (over_child || key) {
+            int id = child_->handle_event(e);
+            if (id) close();
+            return id;
+        }
+        if (e.type == SDL_MOUSEMOTION) child_->hover_ = -1;
+    }
     switch (e.type) {
-    case SDL_MOUSEMOTION:
-        hover_ = item_at((float)e.motion.x, (float)e.motion.y);
+    case SDL_MOUSEMOTION: {
+        int i = item_at((float)e.motion.x, (float)e.motion.y);
+        // Moving onto another item closes the submenu; empty space and gaps keep it.
+        if (i >= 0) {
+            hover_ = i;
+            if (!items_[i].sub.empty()) open_sub(i, false);
+            else if (sub_open()) child_->close();
+        } else if (!sub_open()) {
+            hover_ = -1;
+        }
         break;
+    }
     case SDL_MOUSEBUTTONDOWN: {
         float mx = (float)e.button.x, my = (float)e.button.y;
-        if (mx < x_ || mx > x_ + w_ || my < y_ || my > y_ + h_) { open_ = false; return 0; }
+        if (!contains(mx, my)) { close(); return 0; }
         break;
     }
     case SDL_MOUSEBUTTONUP: {
@@ -78,21 +124,26 @@ int ContextMenu::handle_event(const SDL_Event &e)
         bool same_spot = std::abs(mx - open_mx_) < 4 && std::abs(my - open_my_) < 4;
         if (SDL_GetTicks() - opened_at_ < 350 && same_spot) break;
         int i = item_at(mx, my);
-        if (i >= 0 && items_[i].enabled) { open_ = false; return items_[i].id; }
+        if (i >= 0 && !items_[i].sub.empty()) { open_sub(i, false); break; }
+        if (i >= 0 && items_[i].enabled) { close(); return items_[i].id; }
         break;
     }
     case SDL_KEYDOWN:
         switch (e.key.keysym.sym) {
-        case SDLK_ESCAPE: open_ = false; break;
+        case SDLK_ESCAPE: close(); break;
         case SDLK_UP: move_hover(-1); break;
         case SDLK_DOWN: move_hover(1); break;
+        case SDLK_RIGHT:
+            if (hover_ >= 0) open_sub(hover_, true);
+            break;
         case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
-            if (hover_ >= 0 && items_[hover_].enabled) { open_ = false; return items_[hover_].id; }
+            if (hover_ >= 0 && !items_[hover_].sub.empty()) { open_sub(hover_, true); break; }
+            if (hover_ >= 0 && items_[hover_].enabled) { close(); return items_[hover_].id; }
             break;
         }
         break;
     case SDL_WINDOWEVENT:
-        if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) open_ = false;
+        if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) close();
         break;
     }
     return 0;
@@ -112,17 +163,32 @@ void ContextMenu::draw(Draw &d) const
             d.text(x_ + kPadX, ry + (rh - 12) / 2, 1.5f, kDim, it.label);
             continue;
         }
-        bool hot = (int)i == hover_ && it.enabled;
+        bool hot = ((int)i == hover_ || (sub_open() && (int)i == child_of_)) && it.enabled;
         if (hot) d.round_rect(x_ + 6, ry + 2, w_ - 12, rh - 4, 7, kAccent, rgba(0x1F9FC0));
         Color tc = !it.enabled ? kOff : hot ? rgba(0x000000) : kText;
         float ty = ry + (rh - 8 * kScale) / 2;
-        if (it.checked) d.disc(x_ + kPadX + 5, ry + rh / 2, 4.5f, hot ? rgba(0x000000) : kAccent, hot ? rgba(0x000000) : kAccent);
+        if (it.checked) {   // check mark: short stroke down-right, long stroke up-right
+            Color cc = hot ? rgba(0x000000) : kAccent;
+            float cx = x_ + kPadX - 1, cy = ry + rh / 2;
+            for (int k = 0; k < 4; k++) d.rect(cx + k, cy + k - 1, 2.5f, 2.5f, cc);
+            for (int k = 0; k < 8; k++) d.rect(cx + 4 + k, cy + 2 - k, 2.5f, 2.5f, cc);
+        }
         d.text(x_ + kPadX + 18, ty, kScale, tc, it.label);
+        float arrow = it.sub.empty() ? 0.f : 16.f;
+        if (arrow > 0) {   // submenu chevron
+            float cx = x_ + w_ - kPadX - 4, cy = ry + rh / 2;
+            Color ac = hot ? rgba(0x000000) : kDim;
+            for (int k = 0; k < 5; k++) {
+                d.rect(cx - 5 + k, cy - 5 + k, 2, 1, ac);
+                d.rect(cx - 5 + k, cy + 5 - k, 2, 1, ac);
+            }
+        }
         if (!it.hint.empty()) {
             float hw = Draw::text_width(it.hint, 1.5f);
-            d.text(x_ + w_ - kPadX - hw, ry + (rh - 12) / 2, 1.5f, hot ? rgba(0x00262F) : kDim, it.hint);
+            d.text(x_ + w_ - kPadX - arrow - hw, ry + (rh - 12) / 2, 1.5f, hot ? rgba(0x00262F) : kDim, it.hint);
         }
     }
+    if (sub_open()) child_->draw(d);
 }
 
 // ---------------------------------------------------------------------------

@@ -19,7 +19,7 @@
  * trusting gsgrun's mapping, and its Modes page sweeps firmware key modes to
  * record which codes each mode sends. On gsgsim it uses host raw events.
  *
- * Launcher key mode (read by tools/build-device.sh): gsg:key-mode 25
+ * Launcher key mode (read by tools/build-device.sh): gsg:key-mode 12
  *
  * Controls marked PENDING have no hardware confirmation yet (docs/HARDWARE.md):
  * Coin, Thumb L/R and trackball buttons. They may not exist on a given unit;
@@ -125,6 +125,7 @@ typedef struct state {
     /* spinner */
     int32_t spin_cw, spin_ccw, spin_blips, spin_big, spin_min, spin_max, spin_sign1, spin_sign2;
     uint32_t spin_t1, spin_t2;
+    int32_t abs_z_last, abs_z_seen;   /* host path: last ABS_Z spinner position */
     int16_t spin_hist[HIST_N];
     uint8_t ball_hist[HIST_N];
     int32_t hist_pos;
@@ -220,7 +221,10 @@ static void reset_stats(state *s, const gsg_input *in, int at_boot)
 {
     int page = s->page, led_mode = s->led_mode, led_sel = s->led_sel, raw_mode = s->raw_mode;
     uint32_t vol_last = (uint32_t)s->vol_last;
+    int32_t abs_z_last = s->abs_z_last, abs_z_seen = s->abs_z_seen;
     memset(s, 0, sizeof *s);
+    s->abs_z_last = abs_z_last;
+    s->abs_z_seen = abs_z_seen;
     s->page = page;
     s->led_mode = led_mode;
     s->led_sel = led_sel;
@@ -342,9 +346,17 @@ static void process_raw(state *s, const gsg_host *h)
                 d->last_raw_us = e->time_us;
             }
         }
-        /* Spinner: signed REL_X detents on the keys device. */
-        if (e->type == 2 && e->code == 0 && e->source == GSG_RAW_SRC_KEYS && (e->flags & GSG_RAW_MAPPED))
+        /* Spinner: REL_X detents (mode 25) or wrapping ABS_Z decoded by il_direct (mode 12). */
+        if (IL.active) {
+            if (IL.det[k]) note_detents(s, IL.det[k], e->time_us);
+        } else if (e->type == 2 && e->code == 0 && e->source == GSG_RAW_SRC_KEYS && (e->flags & GSG_RAW_MAPPED)) {
             note_detents(s, e->value, e->time_us);
+        } else if (e->type == 3 && e->code == 2 && e->source == GSG_RAW_SRC_KEYS && (e->flags & GSG_RAW_MAPPED)) {
+            /* Key mode 12: ABS_Z position wrapping 0..80; detents the shorter way round. */
+            if (s->abs_z_seen) note_detents(s, il_wrap_delta(e->value, s->abs_z_last, GSG_SPINNER_ABS_POSITIONS), e->time_us);
+            s->abs_z_last = e->value;
+            s->abs_z_seen = 1;
+        }
     }
 }
 
@@ -364,6 +376,9 @@ static void update(state *s, const gsg_host *h, const gsg_input *raw_in)
 
     if (in.aux_held & (GSG_AUX_VOL_DOWN | GSG_AUX_VOL_UP)) s->vol_last = (int32_t)s->frames;
     for (int i = 0; i < N_DIG; i++) {
+        /* A release that happened while statistics were paused (key-mode sweep) has no
+         * edge: close the hold now instead of reporting the control as stuck. */
+        if (s->st[i].down && !is_on(&in, i, 0) && !is_on(&in, i, 2)) note_release(s, i);
         if (is_on(&in, i, 1)) note_press(s, i);
         if (is_on(&in, i, 2)) note_release(s, i);
         dstat *d = &s->st[i];
@@ -526,17 +541,17 @@ static struct {
     int running, step, t, done;
     sweep_row row[SWEEP_N];
     int sel, manual_left;           /* manual mode: selected number, frames to revert */
-} SW = {0, 0, 0, 0, {{0}}, 25, 0};
+} SW = {0, 0, 0, 0, {{0}}, 12, 0};
 
 static int is_keypad_code(uint16_t c)
 {
     return (c >= 71 && c <= 73) || (c >= 75 && c <= 77) || (c >= 79 && c <= 82);
 }
 
-static void sweep_note(sweep_row *row, const gsg_raw_event *e)
+static void sweep_note(sweep_row *row, const gsg_raw_event *e, int det)
 {
+    if (det) { row->spin += (uint32_t)(det < 0 ? -det : det); return; }   /* REL_X or ABS_Z spinner */
     if (e->type == 1 && e->value != 1) return;   /* count presses, not releases or repeats */
-    if (e->type == 2 && e->code == 0 && e->source == GSG_RAW_SRC_KEYS) { row->spin++; return; }
     if (e->type == 1 && e->source == GSG_RAW_SRC_KEYS && is_keypad_code(e->code)) { row->keypad++; return; }
     if (e->type == 1 && e->source == GSG_RAW_SRC_KEYS && (e->code == 10 || e->code == 11)) { row->star_pound++; return; }
     if (e->type == 1 && ctl_for_code(e->code) >= 0) { row->buttons++; return; }
@@ -576,7 +591,7 @@ static int sweep_tick(const gsg_host *h)
         for (int i = 0; i < IL.nn; i++) row->keys_nodes += IL.n[i].source == GSG_RAW_SRC_KEYS;
     }
     if (SW.t >= SWEEP_SETTLE)
-        for (int k = 0; k < IL.nev; k++) sweep_note(row, &IL.ev[k]);
+        for (int k = 0; k < IL.nev; k++) sweep_note(row, &IL.ev[k], IL.det[k]);
     if (++SW.t >= SWEEP_SETTLE + SWEEP_WINDOW) {
         h->log("Input Lab: key mode %d: spinner %u, keypad %u, */# %u, buttons %u, other %u", row->mode, row->spin,
                row->keypad, row->star_pound, row->buttons, row->other);
@@ -1002,7 +1017,8 @@ static void draw_events(gsgfx *g, const state *s, const gsg_host *h)
         int ci = l->type == 1 ? ctl_for_code(l->code) : -1;
         const char *what = !(l->flags & GSG_RAW_MAPPED) ? "UNRECOGNISED"
                          : ci >= 0 ? CTL[ci].name
-                         : l->type == 2 && l->source == GSG_RAW_SRC_KEYS ? "spinner"
+                         : l->source == GSG_RAW_SRC_KEYS && ((l->type == 2 && l->code == 0) || (l->type == 3 && l->code == 2))
+                               ? "spinner"
                          : l->type == 2 ? "trackball" : "mapped";
         int gap = k && newer_t ? (int)((newer_t - l->time_us) / 1000) : 0;
         newer_t = l->time_us;
@@ -1035,8 +1051,8 @@ static void draw_events(gsgfx *g, const state *s, const gsg_host *h)
     panel(g, 632, 352, 372, 212, "FEED");
     gsgfx_textf(g, 644, 370, 1, C_TEXT, "source: %s", raw_mode_name(s));
     gsgfx_textf(g, 644, 382, 1, C_TEXT, "events %u   unrecognised %u", s->raw_total, s->raw_unmapped);
-    gsgfx_text(g, 644, 400, 1, C_DIM, "Spinner arrives as REL_X detents on");
-    gsgfx_text(g, 644, 410, 1, C_DIM, "agpio-keys; trackball as REL_Z/REL_RX.");
+    gsgfx_text(g, 644, 400, 1, C_DIM, "Spinner: ABS_Z 0..80 wrapping (mode 12) or");
+    gsgfx_text(g, 644, 410, 1, C_DIM, "REL_X detents (mode 25) on agpio-keys.");
     gsgfx_text(g, 644, 426, 1, C_DIM, "Raw timing finds switch bounce that is");
     gsgfx_text(g, 644, 436, 1, C_DIM, "too fast for 60 Hz frames (<15 ms).");
     if (s->raw_mode == 2) {
@@ -1137,7 +1153,7 @@ static void draw_modes(gsgfx *g, const gsg_host *h)
         uint16_t c = !w->applied ? C_BAD : w->spin && w->keypad ? C_OK : C_TEXT;
         gsgfx_textf(g, 36, y, 1, c, "%4d  %7s  %11d  %7u  %6u  %3u  %7u  %u", w->mode, w->applied ? "yes" : "NO",
                     w->keys_nodes, w->spin, w->keypad, w->star_pound, w->buttons, w->other);
-        int x = 520;
+        int x = 600;   /* after the 'other' count, which can reach 4 digits */
         for (int k = 0; k < w->n_other && x < 960; k++) {
             const char *cn = code_name(w->other_type[k], w->other_code[k]);
             char buf[40];
@@ -1209,6 +1225,7 @@ static void watches(const gsg_host *h)
     GSG_WATCH(h, state, raw_total, GSG_WATCH_U32);
     GSG_WATCH(h, state, report_saved, GSG_WATCH_I32);
     h->watch("presses_a", GSG_WATCH_U32, offsetof(state, st) + I_A * sizeof(dstat) + offsetof(dstat, presses));
+    h->watch("presses_key5", GSG_WATCH_U32, offsetof(state, st) + (I_KEY0 + 5) * sizeof(dstat) + offsetof(dstat, presses));
     h->watch("presses_thumbl", GSG_WATCH_U32, offsetof(state, st) + I_THUMBL * sizeof(dstat) + offsetof(dstat, presses));
     h->watch("presses_ball_left", GSG_WATCH_U32, offsetof(state, st) + I_BALLL * sizeof(dstat) + offsetof(dstat, presses));
 }

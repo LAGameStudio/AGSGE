@@ -7,7 +7,7 @@
 #       One cart named NAME from several C files (gsgsim "Export for Go" uses this form).
 #
 #   --key-mode N|keep   firmware key mode the cart's launcher selects (default: the
-#       cart's own "gsg:key-mode N" line, else 25). See docs/INPUT-MODES.md.
+#       cart's own "gsg:key-mode N" line, else 12). See docs/INPUT-MODES.md.
 #
 # Output: OUT_DIR/gsgrun, OUT_DIR/<cart>.so, OUT_DIR/run-<cart>.sh, OUT_DIR/gsg-leds.txt
 #
@@ -131,7 +131,7 @@ build_cart() {
 }
 
 # cart_key_mode SRCS: --key-mode, else the first "gsg:key-mode N|keep" line in the
-# sources, else 25. The game declares the controls it needs; its launcher applies them.
+# sources, else 12. The game declares the controls it needs; its launcher applies them.
 cart_key_mode() {
     if [ -n "$KEY_MODE" ]; then echo "$KEY_MODE"; return; fi
     old_ifs=$IFS
@@ -143,7 +143,7 @@ cart_key_mode() {
     done
     IFS=$old_ifs
     set +f
-    echo 25
+    echo 12
 }
 
 write_launcher() {
@@ -159,7 +159,7 @@ cart_key_mode=$cart_mode
 RUN
     cat >> "$OUT/run-$name.sh" <<'RUN'
 
-# Mode 25 emits built-in spinner detents on agpio-keys REL_X; the keypad may be silent in it.
+# Mode 12 sends the keypad and the spinner (ABS_Z, wrapping); mode 25 sends the spinner as REL_X only.
 # GSG_KEY_MODE overrides the cart's mode for one run (a number, or keep).
 key_mode=/sys/devices/platform/usb_control/key_mode
 mode=${GSG_KEY_MODE:-$cart_key_mode}

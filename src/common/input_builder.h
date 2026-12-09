@@ -13,6 +13,7 @@ struct RawInput {
     int32_t trackball_dy = 0;
     int32_t paddle = 0;         // position; wrapped (spinner) or clamped (absolute) on build
     bool paddle_spinner = true; // GameStation Go's paddle is an endless spinner
+    bool paddle_position = true;// spinner reported as wrapping ABS_Z (key mode 12), not REL_X (mode 25)
 };
 
 class InputBuilder {
@@ -37,7 +38,7 @@ public:
         in.paddle = (int16_t)p;
         // A spinner wraps, so take the shortest way round; an absolute paddle cannot wrap.
         in.paddle_delta = raw.paddle_spinner ? wrap16(p - prev_paddle_) : clamp16(p - prev_paddle_);
-        in.paddle_flags = raw.paddle_spinner ? GSG_PADDLE_SPINNER : 0;
+        in.paddle_flags = raw.paddle_spinner ? GSG_PADDLE_SPINNER | (raw.paddle_position ? GSG_PADDLE_POSITION : 0) : 0;
         prev_held_ = raw.held;
         prev_keys_ = raw.keys;
         prev_aux_ = raw.aux;
