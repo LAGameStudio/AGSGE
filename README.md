@@ -83,7 +83,7 @@ Right-click anywhere in gsgsim (or press the Menu key) for its menu:
 | Lumen | Switch to Lumen, the demo game. |
 | Export for Go... | Rebuild the loaded cart from its C source as a device cart for community firmware. Asks first: export to `gsg-data/go/<cart>/`, or choose a folder. |
 | Open export folder | Show that folder after a successful export. |
-| Input Mode | Submenu: pick the firmware key mode to simulate. Mode 12 (default) sends spinner and keypad; mode 25 sends the spinner as `REL_X` and silences the keypad; modes 18 and 21 are unverified and change nothing. Same as `--key-mode N`. |
+| Input Mode | Submenu: pick the firmware key mode to simulate. Mode 12 (default) sends spinner and keypad; mode 25 sends the spinner as `REL_X` and silences the keypad; modes 18 and 21 keep the keypad and switch the spinner off, as AtariAge users report (not yet confirmed on our test unit). Same as `--key-mode N`. |
 | Reset | Same as F10. |
 
 A check mark marks the cart now running and the active input mode. While mouse capture drives the trackball, right-click is still B; press Esc to release the mouse first.

@@ -44,7 +44,7 @@ The tester's result, with the spinner working and every keypad key silent in the
 | Mode 12 sends spinner (`ABS_Z`, wrapping 0–80) and all 12 keypad keys | **Verified on hardware** (JD Video Game Productions, Input Lab sweep) |
 | Mode 25 sends the spinner as `REL_X` on `agpio-keys` | Verified on hardware (PR 4) |
 | The keypad is silent in mode 25 | Verified on hardware (same tester) |
-| What modes 18 and 21 enable | In the sweep report; not needed for the default |
+| Modes 18 and 21 keep the keypad and switch the spinner off | Reported by AtariAge users ([analogue games and setting tweaks][aa18], [Gemstone Warrior thread][aa21]); stock and custom launch scripts use 18 for keypad systems such as Intellivision, 5200, 7800, ColecoVision and Atari 800, and 21 for TI-99/4A and keypad MAME games. Not yet checked against the sweep report |
 
 The AtariAge thread on these controls ([Configuring the GO's unique controls][aa]) could not be read from this environment.
 
@@ -83,7 +83,7 @@ gsgsim simulates the verified modes, so a game can be checked against each befor
 |---|---|
 | 12 (default) | Keypad works; raw events report the spinner as an `ABS_Z` position wrapping 0–80 |
 | 25 | Keypad silent; raw events report the spinner as `REL_X` detents |
-| 18, 21 | Unverified on hardware, so nothing changes; the menu labels them unverified |
+| 18, 21 | Keypad works; spinner switched off (as reported, marked "reported" in the menu) |
 
 `gsg_input` reports the mode's spinner form in `paddle_flags` (`GSG_PADDLE_POSITION` for `ABS_Z`), so recordings replay exactly.
 
@@ -103,4 +103,6 @@ The one exception is the built-in trackball. gsgrun grabs it, so its motion and 
 [nblood]: https://github.com/EnsignRutherford/NBlood-AGSG/blob/HEAD/source/build/src/sdlayer.cpp
 [whaven]: https://github.com/EnsignRutherford/Whaven2-AGSG/blob/HEAD/jfbuild/src/gsgstation.h
 [ccf]: https://github.com/kefren68/AGSG_CCF_FE
+[aa18]: https://forums.atariage.com/topic/388323-gamestation-go-working-analogue-games-and-setting-tweaks-for-custom-firmware/
+[aa21]: https://forums.atariage.com/topic/390292-gemstone-warrior-for-atari-800-gsg-disk-error-message-when-starting-a-new-game/page/6/
 [aa]: https://forums.atariage.com/topic/390257-configuring-the-atari-gamestation-gos-unique-controls-spinner-trackball-and-numpad/

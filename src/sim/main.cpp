@@ -173,14 +173,15 @@ struct Options {
     int key_mode = 12;   // simulated firmware key mode (docs/INPUT-MODES.md)
 };
 
-// Firmware key modes gsgsim can simulate. Verified on hardware: 12 sends spinner
-// (ABS_Z position) and keypad; 25 sends spinner (REL_X) with the keypad silent.
-// 18 and 21 are unverified, so controls pass through unchanged.
+// Firmware key modes gsgsim can simulate (docs/INPUT-MODES.md). Verified on hardware:
+// 12 sends spinner (ABS_Z position) and keypad; 25 sends spinner (REL_X), keypad silent.
+// Reported by AtariAge users, not yet confirmed here: 18 and 21 keep the keypad and
+// switch the spinner off.
 struct KeyModeInfo { int mode; const char *label, *hint; };
 const KeyModeInfo kKeyModes[] = {
     {12, "Mode 12", "spinner + keypad"},
-    {18, "Mode 18", "unverified"},
-    {21, "Mode 21", "unverified"},
+    {18, "Mode 18", "keypad, no spinner (reported)"},
+    {21, "Mode 21", "keypad, no spinner (reported)"},
     {25, "Mode 25", "spinner, no keypad"},
 };
 
@@ -191,10 +192,14 @@ bool key_mode_known(int mode)
     return false;
 }
 
-void apply_key_mode(int mode, gsg::RawInput &raw)
+// paddle: the caller's spinner accumulator; held: the paddle value last delivered.
+// In a mode without a spinner, the accumulator stays where it was, so the spinner
+// neither moves nor jumps when the mode changes back.
+void apply_key_mode(int mode, gsg::RawInput &raw, int32_t &paddle, int32_t held)
 {
     raw.paddle_position = mode != 25;   // mode 25 reports REL_X detents
     if (mode == 25) raw.keys = 0;       // keypad is silent in mode 25
+    if (mode == 18 || mode == 21) paddle = raw.paddle = held;   // spinner switched off
 }
 
 bool parse_args(int argc, char **argv, Options &o)
@@ -288,14 +293,15 @@ int run_headless(Options &o)
     }
     InputBuilder ib;
     RawInput raw;
-    int32_t paddle = 0;
+    int32_t paddle = 0, last_paddle = 0;
     std::vector<int16_t> audio;
     size_t audio_samples = 0;
     for (long i = 0; i < o.headless; i++) {
         raw = RawInput();
         apply_script(o.script, m->frame_count, raw, paddle);
-        apply_key_mode(o.key_mode, raw);
+        apply_key_mode(o.key_mode, raw, paddle, last_paddle);
         gsg_input in = replay && (size_t)i < rec.inputs.size() ? rec.inputs[i] : ib.build(raw, m->frame_count);
+        last_paddle = in.paddle;
         if (!o.record.empty()) out.inputs.push_back(in);
         m->run_frame(in);
         audio.clear();
@@ -789,7 +795,7 @@ void App::tick_machine(bool rewinding)
             apply_script(opt_.script, m_->frame_count, r, p);
             if (p != paddle_) { paddle_ = p; r.paddle = p; }
         }
-        apply_key_mode(opt_.key_mode, r);
+        apply_key_mode(opt_.key_mode, r, paddle_, last_in_.paddle);
         in = ib_.build(r, m_->frame_count);
     }
     raw_.trackball_dx = raw_.trackball_dy = 0;
@@ -925,7 +931,7 @@ void App::menu_choose(int id)
             status(opt_.key_mode == 12   ? "input mode 12: spinner reports ABS_Z positions, keypad works"
                    : opt_.key_mode == 25 ? "input mode 25: spinner reports REL_X detents, keypad silent"
                                          : "input mode " + std::to_string(opt_.key_mode) +
-                                               ": unverified on hardware, controls pass through unchanged",
+                                               ": keypad works, spinner off (AtariAge reports, not yet verified)",
                    5000);
         }
         break;
