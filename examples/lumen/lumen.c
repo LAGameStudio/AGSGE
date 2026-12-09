@@ -205,7 +205,7 @@ static void update(const gsg_host *h, state *s, const gsg_input *in)
     }
     if (s->mode == MODE_PAUSE) return;
 
-    /* Shield: paddle is absolute, shoulders nudge an offset. */
+    /* Shield: spinner position as an angle (it wraps, so it turns forever); shoulders nudge an offset. */
     if (in->held & GSG_BTN_L1) s->shield_offset -= 0.07f;
     if (in->held & GSG_BTN_R1) s->shield_offset += 0.07f;
     s->shield_angle = wrap_angle((float)in->paddle / 32768.f * PI_F + s->shield_offset);

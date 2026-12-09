@@ -105,13 +105,29 @@ typedef struct gsg_input {
     uint16_t keys_released;
     int16_t  trackball_dx;   /* counts since previous frame, +x right       */
     int16_t  trackball_dy;   /* +y down                                     */
-    int16_t  paddle;         /* absolute position, -32768..32767            */
-    int16_t  paddle_delta;   /* change since previous frame                 */
+    int16_t  paddle;         /* position; wraps on a spinner (see below)    */
+    int16_t  paddle_delta;   /* movement since previous frame, never clamped */
     uint16_t aux_held;       /* gsg_aux bits (0 on hosts without them)       */
     uint16_t aux_pressed;
     uint16_t aux_released;
-    uint16_t reserved[2];
+    uint16_t paddle_flags;   /* gsg_paddle_flag bits (0 on older hosts)      */
+    uint16_t reserved[1];
 } gsg_input;
+
+/* ---- Spinner and paddle --------------------------------------------------
+ * GameStation Go's built-in "paddle" is an endless rotary spinner: it has no
+ * stops and reports relative detents. Hosts report each detent as
+ * GSG_SPINNER_DETENT units. On a spinner, paddle is a wrapping position
+ * (int16 arithmetic: one lap of the value is 128 detents, which is not one
+ * physical turn) and paddle_delta is the exact movement this frame, so it
+ * never stops at an end. Read paddle_delta for steering, menus and speed;
+ * read paddle as an angle only if wrap-around suits the game.
+ * An absolute paddle (a potentiometer with stops, e.g. a USB paddle) clears
+ * GSG_PADDLE_SPINNER: paddle is then clamped to -32768..32767. */
+enum gsg_paddle_flag {
+    GSG_PADDLE_SPINNER = 1u << 0   /* relative, endless: paddle wraps          */
+};
+#define GSG_SPINNER_DETENT 512
 
 /* ---- Raw input events (diagnostics) -----------------------------------------
  * host->raw_events() hands a cart every input event the host saw since the

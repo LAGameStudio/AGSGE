@@ -21,11 +21,11 @@ Mark each row **Y** (works as described), **N** (differs: say how in Notes) or *
 3. Over SSH, save probe output: `/sdcard/bin/inputlab/run-inputlab.sh --probe 30 > /sdcard/probe.txt 2>&1`. While it runs, press every control once, turn spinner both ways, roll trackball and press anything that might be Coin.
 4. Start Input Lab with `run-inputlab.sh`, keeping hands off all controls until page 1 appears.
 
-**Check:** header reads `raw events: hardware evdev`, and Alerts reads `none`. A control listed as *held at start* now is stuck. Record it in section 7.
+**Check:** header reads `raw events: direct evdev`, and Alerts reads `none`. A control listed as *held at start* now is stuck. Record it in section 7.
 
 | Check | Y / N | Notes |
 |---|---|---|
-| Header shows `raw events: hardware evdev` | | |
+| Header shows `raw events: direct evdev` | | |
 | No alerts at start | | |
 
 ## 3. Buttons and keys
@@ -70,6 +70,21 @@ If a D-pad direction arrives as `BTN_DPAD_*` or `ABS_HAT0X`/`ABS_HAT0Y` instead,
 | Spinner light (trackball ring) stays on | Trackball keeps working throughout | | |
 
 Record exact counts if they differ from detents you felt: _______________________
+
+| Check | Expected | Y / N | Notes |
+|---|---|---|---|
+| Turn spinner clockwise 100 detents or more without stopping | `cw` keeps rising; dial keeps turning (no end stop) | | |
+
+## 4b. Firmware key modes
+
+Go to page 6 (Key modes) and note the mode shown: ______. Press L1 and follow each prompt: turn the spinner both ways, then press keypad 1, 5, \*, # and A. The sweep takes about 35 seconds and restores the start mode. Copy the table, or send the report, which includes it.
+
+| Mode | Applied | Spinner | Keypad | \* # | Buttons | Other codes |
+|---|---|---|---|---|---|---|
+| 12 | | | | | | |
+| 18 | | | | | | |
+| 21 | | | | | | |
+| 25 | | | | | | |
 
 ## 5. Controls pending verification
 

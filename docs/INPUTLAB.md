@@ -43,8 +43,11 @@ A bar along the bottom edge fills while a chord is held. Presses that make up a 
 | 3 Statistics | One row per control: evdev code, presses, longest and shortest hold, chatter, bounce, near-volume presses and state |
 | 4 Lights | SmartGlow test: chase through each light, all on, or one light held (keypad 1–8, 9 for all, 0 for chase) |
 | 5 Report | Verdict and findings; entering this page saves `inputlab-report.txt` to cart data folder |
+| 6 Key modes | Device only. Current firmware key mode; L1 sweeps modes 12, 18, 21 and 25 and records spinner, keypad, button and unknown codes for each; Left/Right and A try one mode, which reverts after 20 s unless A is pressed again; B restores the start mode |
 
 Input Lab also saves its report when it exits, provided it ran for more than a second.
+
+On GameStation Go, Input Lab reads every `/dev/input/event*` node itself and rebuilds control state from raw codes, so the header reads `raw events: direct evdev`. Trackball motion and buttons still come from gsgrun, which grabs that device. See [INPUT-MODES.md](INPUT-MODES.md).
 
 ### Colors
 
