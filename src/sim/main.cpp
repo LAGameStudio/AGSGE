@@ -43,6 +43,7 @@ void usage()
         "  --headless N         run N frames without a window, then exit\n"
         "  --screenshot FILE    with --headless: save last frame as BMP\n"
         "  --screen-only        start with bare 1024x600 view\n"
+        "  --key-mode N         simulate firmware key mode 12 (default), 18, 21 or 25\n"
         "  --inspector          start with inspector panel open\n"
         "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, spin=-1, ball=12,-4, key=5,\n"
         "                       thumbl, thumbr, volup, voldown, ballleft, ballright, ballmid\n"
@@ -169,7 +170,32 @@ struct Options {
     bool screen_only = false, inspector = false;
     bool export_go = false, export_plan = false;
     std::string export_to;
+    int key_mode = 12;   // simulated firmware key mode (docs/INPUT-MODES.md)
 };
+
+// Firmware key modes gsgsim can simulate. Verified on hardware: 12 sends spinner
+// (ABS_Z position) and keypad; 25 sends spinner (REL_X) with the keypad silent.
+// 18 and 21 are unverified, so controls pass through unchanged.
+struct KeyModeInfo { int mode; const char *label, *hint; };
+const KeyModeInfo kKeyModes[] = {
+    {12, "Mode 12", "spinner + keypad"},
+    {18, "Mode 18", "unverified"},
+    {21, "Mode 21", "unverified"},
+    {25, "Mode 25", "spinner, no keypad"},
+};
+
+bool key_mode_known(int mode)
+{
+    for (const KeyModeInfo &k : kKeyModes)
+        if (k.mode == mode) return true;
+    return false;
+}
+
+void apply_key_mode(int mode, gsg::RawInput &raw)
+{
+    raw.paddle_position = mode != 25;   // mode 25 reports REL_X detents
+    if (mode == 25) raw.keys = 0;       // keypad is silent in mode 25
+}
 
 bool parse_args(int argc, char **argv, Options &o)
 {
@@ -190,6 +216,12 @@ bool parse_args(int argc, char **argv, Options &o)
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
         else if (a == "--headless") { std::string n; if (!next(n)) return false; o.headless = atol(n.c_str()); }
         else if (a == "--screen-only") o.screen_only = true;
+        else if (a == "--key-mode") {
+            std::string n;
+            if (!next(n)) return false;
+            o.key_mode = atoi(n.c_str());
+            if (!key_mode_known(o.key_mode)) { fprintf(stderr, "--key-mode must be 12, 18, 21 or 25\n"); return false; }
+        }
         else if (a == "--input") {
             std::string v;
             ScriptEvent ev;
@@ -262,6 +294,7 @@ int run_headless(Options &o)
     for (long i = 0; i < o.headless; i++) {
         raw = RawInput();
         apply_script(o.script, m->frame_count, raw, paddle);
+        apply_key_mode(o.key_mode, raw);
         gsg_input in = replay && (size_t)i < rec.inputs.size() ? rec.inputs[i] : ib.build(raw, m->frame_count);
         if (!o.record.empty()) out.inputs.push_back(in);
         m->run_frame(in);
@@ -330,7 +363,7 @@ private:
     }
 
     // Right-click menu
-    enum MenuId { kLoadFrom = 1, kDiagnostic, kLumen, kExport, kOpenExport, kReset };
+    enum MenuId { kLoadFrom = 1, kDiagnostic, kLumen, kExport, kOpenExport, kReset, kKeyModeBase = 100 };
     bool modal() const { return menu_.is_open() || prompt_.is_open() || notice_.is_open(); }
     void open_menu(float x, float y);
     void menu_choose(int id);
@@ -756,6 +789,7 @@ void App::tick_machine(bool rewinding)
             apply_script(opt_.script, m_->frame_count, r, p);
             if (p != paddle_) { paddle_ = p; r.paddle = p; }
         }
+        apply_key_mode(opt_.key_mode, r);
         in = ib_.build(r, m_->frame_count);
     }
     raw_.trackball_dx = raw_.trackball_dy = 0;
@@ -855,6 +889,18 @@ void App::open_menu(float x, float y)
 #endif
     if (!last_export_dir_.empty()) item(kOpenExport, "Open export folder", "", true);
     sep();
+    MenuItem modes;
+    modes.label = "Input Mode";
+    modes.hint = "mode " + std::to_string(opt_.key_mode);
+    for (const KeyModeInfo &k : kKeyModes) {
+        MenuItem it;
+        it.id = kKeyModeBase + k.mode;
+        it.label = k.label;
+        it.hint = k.hint;
+        it.checked = k.mode == opt_.key_mode;
+        modes.sub.push_back(it);
+    }
+    items.push_back(modes);
     item(kReset, "Reset", "F10", true);
 
     int lw, lh;
@@ -873,6 +919,16 @@ void App::menu_choose(int id)
         if (!open_folder(last_export_dir_)) status("open " + last_export_dir_ + " in your file manager", 5000);
         break;
     case kReset: m_->reset(); rewind_.clear(); rewind_bytes_ = 0; status("reset"); break;
+    default:
+        if (id > kKeyModeBase && key_mode_known(id - kKeyModeBase)) {
+            opt_.key_mode = id - kKeyModeBase;
+            status(opt_.key_mode == 12   ? "input mode 12: spinner reports ABS_Z positions, keypad works"
+                   : opt_.key_mode == 25 ? "input mode 25: spinner reports REL_X detents, keypad silent"
+                                         : "input mode " + std::to_string(opt_.key_mode) +
+                                               ": unverified on hardware, controls pass through unchanged",
+                   5000);
+        }
+        break;
     }
 }
 

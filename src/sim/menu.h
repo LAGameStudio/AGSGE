@@ -2,6 +2,7 @@
 #pragma once
 #include <SDL.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -14,16 +15,17 @@ struct MenuItem {
     std::string label;
     std::string hint;        // right-aligned, dim: shortcut or state
     bool enabled = true;
-    bool checked = false;    // accent dot: the cart now running
+    bool checked = false;    // check mark: the cart now running, the active mode
     bool separator = false;
     bool header = false;     // non-selectable caption
+    std::vector<MenuItem> sub;   // non-empty: hovering or choosing opens a submenu
 };
 
 class ContextMenu {
 public:
     // x, y: cursor in layout coordinates; the menu stays inside bound_w x bound_h.
     void open(std::vector<MenuItem> items, float x, float y, float bound_w, float bound_h);
-    void close() { open_ = false; }
+    void close() { open_ = false; if (child_) child_->close(); }
     bool is_open() const { return open_; }
     // Feed every event while open. Returns the chosen item id, 0 for none.
     // Clicking outside or pressing Esc closes the menu.
@@ -33,7 +35,10 @@ public:
 private:
     struct Row { float y, h; };
     int item_at(float x, float y) const;
+    bool contains(float x, float y) const { return x >= x_ && x <= x_ + w_ && y >= y_ && y <= y_ + h_; }
     void move_hover(int dir);
+    void open_sub(int i, bool keyboard);
+    bool sub_open() const { return child_ && child_->open_; }
 
     std::vector<MenuItem> items_;
     std::vector<Row> rows_;
@@ -42,6 +47,9 @@ private:
     bool open_ = false;
     uint32_t opened_at_ = 0;
     float open_mx_ = 0, open_my_ = 0;
+    float bound_w_ = 0, bound_h_ = 0;
+    std::unique_ptr<ContextMenu> child_;
+    int child_of_ = -1;      // item whose submenu is open
 };
 
 // Modal text field for typing a path when the desktop has no file dialog.

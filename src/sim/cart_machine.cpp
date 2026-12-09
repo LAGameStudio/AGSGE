@@ -298,10 +298,22 @@ private:
             if ((in.aux_pressed | in.aux_released) & (1u << i)) push(aux_dev[i], 1, aux_code[i], (in.aux_pressed >> i) & 1);
         if (in.trackball_dx) push(SIM_BALL, 2, 2 /* REL_Z */, in.trackball_dx);
         if (in.trackball_dy) push(SIM_BALL, 2, 3 /* REL_RX */, in.trackball_dy);
-        // Built-in spinner: signed REL_X detents on agpio-keys; gsgrun adds 512 per detent.
+        // Built-in spinner on agpio-keys, 512 per detent in gsg_input. Key mode 12 reports
+        // a position wrapping 0..80 (ABS_Z); key mode 25 reports signed REL_X detents.
+        // Like evdev's initial axis state, a position-mode spinner reports where it is
+        // before it moves, so a reader has a baseline for its first delta.
+        bool position = (in.paddle_flags & GSG_PADDLE_POSITION) != 0;
+        if (position && !spin_abs_reported_) push(SIM_KEYS, 3, 2 /* ABS_Z */, spin_abs_);
+        spin_abs_reported_ = position;
         if (in.paddle_delta) {
             int32_t det = (in.paddle_delta + (in.paddle_delta > 0 ? 256 : -256)) / 512;
-            push(SIM_KEYS, 2, 0 /* REL_X */, det ? det : (in.paddle_delta > 0 ? 1 : -1));
+            if (!det) det = in.paddle_delta > 0 ? 1 : -1;
+            if (in.paddle_flags & GSG_PADDLE_POSITION) {
+                spin_abs_ = ((spin_abs_ + det) % 81 + 81) % 81;
+                push(SIM_KEYS, 3, 2 /* ABS_Z */, spin_abs_);
+            } else {
+                push(SIM_KEYS, 2, 0 /* REL_X */, det);
+            }
         }
     }
 
@@ -365,6 +377,8 @@ private:
     std::vector<int16_t> audio_;
     std::vector<Watch> watches_;
     std::vector<gsg_raw_event> raw_;
+    int32_t spin_abs_ = 40;   // simulated ABS_Z spinner position (key mode 12), 0..80
+    bool spin_abs_reported_ = false;
     uint8_t leds_[GSG_LED_COUNT];
     int64_t loaded_mtime_ = -1, pending_mtime_ = -1, pending_size_ = -1;
     int generation_ = 0;

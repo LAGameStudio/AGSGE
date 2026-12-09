@@ -125,6 +125,7 @@ typedef struct state {
     /* spinner */
     int32_t spin_cw, spin_ccw, spin_blips, spin_big, spin_min, spin_max, spin_sign1, spin_sign2;
     uint32_t spin_t1, spin_t2;
+    int32_t abs_z_last, abs_z_seen;   /* host path: last ABS_Z spinner position */
     int16_t spin_hist[HIST_N];
     uint8_t ball_hist[HIST_N];
     int32_t hist_pos;
@@ -220,7 +221,10 @@ static void reset_stats(state *s, const gsg_input *in, int at_boot)
 {
     int page = s->page, led_mode = s->led_mode, led_sel = s->led_sel, raw_mode = s->raw_mode;
     uint32_t vol_last = (uint32_t)s->vol_last;
+    int32_t abs_z_last = s->abs_z_last, abs_z_seen = s->abs_z_seen;
     memset(s, 0, sizeof *s);
+    s->abs_z_last = abs_z_last;
+    s->abs_z_seen = abs_z_seen;
     s->page = page;
     s->led_mode = led_mode;
     s->led_sel = led_sel;
@@ -345,8 +349,14 @@ static void process_raw(state *s, const gsg_host *h)
         /* Spinner: REL_X detents (mode 25) or wrapping ABS_Z decoded by il_direct (mode 12). */
         if (IL.active) {
             if (IL.det[k]) note_detents(s, IL.det[k], e->time_us);
-        } else if (e->type == 2 && e->code == 0 && e->source == GSG_RAW_SRC_KEYS && (e->flags & GSG_RAW_MAPPED))
+        } else if (e->type == 2 && e->code == 0 && e->source == GSG_RAW_SRC_KEYS && (e->flags & GSG_RAW_MAPPED)) {
             note_detents(s, e->value, e->time_us);
+        } else if (e->type == 3 && e->code == 2 && e->source == GSG_RAW_SRC_KEYS && (e->flags & GSG_RAW_MAPPED)) {
+            /* Key mode 12: ABS_Z position wrapping 0..80; detents the shorter way round. */
+            if (s->abs_z_seen) note_detents(s, il_wrap_delta(e->value, s->abs_z_last, 81), e->time_us);
+            s->abs_z_last = e->value;
+            s->abs_z_seen = 1;
+        }
     }
 }
 
@@ -1212,6 +1222,7 @@ static void watches(const gsg_host *h)
     GSG_WATCH(h, state, raw_total, GSG_WATCH_U32);
     GSG_WATCH(h, state, report_saved, GSG_WATCH_I32);
     h->watch("presses_a", GSG_WATCH_U32, offsetof(state, st) + I_A * sizeof(dstat) + offsetof(dstat, presses));
+    h->watch("presses_key5", GSG_WATCH_U32, offsetof(state, st) + (I_KEY0 + 5) * sizeof(dstat) + offsetof(dstat, presses));
     h->watch("presses_thumbl", GSG_WATCH_U32, offsetof(state, st) + I_THUMBL * sizeof(dstat) + offsetof(dstat, presses));
     h->watch("presses_ball_left", GSG_WATCH_U32, offsetof(state, st) + I_BALLL * sizeof(dstat) + offsetof(dstat, presses));
 }

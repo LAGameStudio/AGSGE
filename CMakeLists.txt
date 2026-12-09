@@ -128,9 +128,11 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   set_tests_properties(export_plan PROPERTIES
     PASS_REGULAR_EXPRESSION "\n  [^\n]*examples[/\\\\]lumen[/\\\\]lumen\\.c\n.*\noutput "
     FAIL_REGULAR_EXPRESSION "gsgsim:|does not exist|No source")
-  add_test(NAME spinner_endless COMMAND ${CMAKE_COMMAND}
-           -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:inputlab> -DOUT=${_t}
-           -P ${CMAKE_SOURCE_DIR}/tests/spinner_endless.cmake)
+  foreach(_mode 12 25)
+    add_test(NAME spinner_endless_mode${_mode} COMMAND ${CMAKE_COMMAND}
+             -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:inputlab> -DOUT=${_t} -DMODE=${_mode}
+             -P ${CMAKE_SOURCE_DIR}/tests/spinner_endless.cmake)
+  endforeach()
   add_test(NAME lumen_aim COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/lumen_aim.cmake)

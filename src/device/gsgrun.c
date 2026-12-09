@@ -40,6 +40,7 @@ typedef struct {
     uint16_t keys, aux;
     int32_t dx, dy, paddle;
     bool paddle_absolute;   /* last paddle event came from an ABS axis with stops */
+    bool paddle_position;   /* last spinner event was a wrapping ABS_Z position */
 } raw_input;
 
 typedef struct {
@@ -70,7 +71,7 @@ static gsg_input build_input(const raw_input *r, prev_input *p, uint64_t frame)
     /* The Go's spinner is endless: position wraps and delta takes the short way round. */
     in.paddle = r->paddle_absolute ? clamp16(r->paddle) : wrap16(r->paddle);
     in.paddle_delta = r->paddle_absolute ? clamp16(in.paddle - p->paddle) : wrap16(in.paddle - p->paddle);
-    in.paddle_flags = r->paddle_absolute ? 0 : GSG_PADDLE_SPINNER;
+    in.paddle_flags = r->paddle_absolute ? 0 : GSG_PADDLE_SPINNER | (r->paddle_position ? GSG_PADDLE_POSITION : 0);
     p->held = r->held;
     p->keys = r->keys;
     p->aux = r->aux;
@@ -329,6 +330,7 @@ static bool translate_event(dev *d, const struct input_event *ev, raw_input *raw
             /* Endless spinner: wrap, never saturate, so it keeps registering. */
             raw->paddle = wrap16(raw->paddle + (int64_t)ev->value * GSG_SPINNER_DETENT);
             raw->paddle_absolute = false;
+            raw->paddle_position = false;
             return true;
         }
     } else if (ev->type == EV_ABS && d->roles) {
@@ -337,6 +339,7 @@ static bool translate_event(dev *d, const struct input_event *ev, raw_input *raw
             d->spin_last = ev->value;
             raw->paddle = wrap16(raw->paddle + (int64_t)det * GSG_SPINNER_DETENT);
             raw->paddle_absolute = false;
+            raw->paddle_position = true;
             return true;
         } else if (ev->code == d->paddle_axis) {
             int64_t range = (int64_t)d->abs_max - d->abs_min;

@@ -75,6 +75,18 @@ No udev or evdev configuration is needed. gsgrun opens the evdev nodes directly 
 
 Mode 12 sends both, so it is the default for every cart and no game needs to switch modes. Lumen's spinner shield and keypad novas work together in it. Runtime mode switching is not needed and was not added.
 
+## Simulating key modes
+
+gsgsim simulates the verified modes, so a game can be checked against each before it reaches hardware. Pick one from the right-click menu's **Input Mode** submenu, where a check mark shows the active mode, or pass `--key-mode N`.
+
+| Mode | In gsgsim |
+|---|---|
+| 12 (default) | Keypad works; raw events report the spinner as an `ABS_Z` position wrapping 0–80 |
+| 25 | Keypad silent; raw events report the spinner as `REL_X` detents |
+| 18, 21 | Unverified on hardware, so nothing changes; the menu labels them unverified |
+
+`gsg_input` reports the mode's spinner form in `paddle_flags` (`GSG_PADDLE_POSITION` for `ABS_Z`), so recordings replay exactly.
+
 ## How the sweep was run
 
 1. Build Input Lab from this branch: `tools/build-device.sh out examples/inputlab/inputlab.c`, copy `out/` to `/sdcard/bin/inputlab/` and start `run-inputlab.sh`.

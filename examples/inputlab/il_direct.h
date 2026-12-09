@@ -57,6 +57,16 @@ typedef struct {
 
 static il_direct IL;
 
+/* Detents between two readings of a wrapping position: the shorter way round. */
+static int il_wrap_delta(int now, int last, int range)
+{
+    int d = (now - last) % range;
+    if (d > range / 2) d -= range;
+    if (d < -range / 2) d += range;
+    return d;
+}
+
+
 #if defined(__linux__)
 #include <errno.h>
 #include <fcntl.h>
@@ -154,15 +164,6 @@ static void il_direct_close(void)
 }
 
 static void il_set(uint32_t *word, uint32_t bit, int down) { *word = down ? *word | bit : *word & ~bit; }
-
-/* Detents between two readings of a wrapping position: the shorter way round. */
-static int il_wrap_delta(int now, int last, int range)
-{
-    int d = (now - last) % range;
-    if (d > range / 2) d -= range;
-    if (d < -range / 2) d += range;
-    return d;
-}
 
 /* Applies one event; returns 1 if Input Lab recognises it. *det gets spinner detents. */
 static int il_apply(il_node *d, const struct input_event *e, int (*ctl_of)(uint16_t), const uint8_t *kind,
@@ -276,7 +277,7 @@ static gsg_input il_direct_input(const gsg_input *host)
     in.aux_released = (uint16_t)(~aux & IL.prev_aux);
     in.paddle = (int16_t)IL.paddle;
     in.paddle_delta = (int16_t)(uint16_t)(uint32_t)(in.paddle - IL.prev_paddle);
-    in.paddle_flags = GSG_PADDLE_SPINNER;
+    in.paddle_flags = (uint16_t)(GSG_PADDLE_SPINNER | (host->paddle_flags & GSG_PADDLE_POSITION));
     IL.prev_held = held;
     IL.prev_keys = IL.keys;
     IL.prev_aux = aux;

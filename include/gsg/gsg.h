@@ -125,7 +125,10 @@ typedef struct gsg_input {
  * An absolute paddle (a potentiometer with stops, e.g. a USB paddle) clears
  * GSG_PADDLE_SPINNER: paddle is then clamped to -32768..32767. */
 enum gsg_paddle_flag {
-    GSG_PADDLE_SPINNER = 1u << 0   /* relative, endless: paddle wraps          */
+    GSG_PADDLE_SPINNER  = 1u << 0, /* relative, endless: paddle wraps          */
+    GSG_PADDLE_POSITION = 1u << 1  /* hardware reports the spinner as a wrapping
+                                      position (ABS_Z, key mode 12), not REL_X
+                                      detents (key mode 25); diagnostics only   */
 };
 #define GSG_SPINNER_DETENT 512
 
