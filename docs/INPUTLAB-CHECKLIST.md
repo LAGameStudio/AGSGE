@@ -102,7 +102,7 @@ These may not exist. Report what you see either way.
 
 ## 6. SmartGlow lights
 
-Shipped `gsg-leds.txt` maps no lights yet, because only `key_led13` (trackball ring, which also powers the trackball) is known. Mapping takes two passes.
+Shipped `gsg-leds.txt` maps only the trackball ring (`key_led13`, which also powers the trackball), because no other LED is known yet. Before copying a filled-in file to the card, open it in gsgsim with `--leds FILE` and press L: the skin then lights exactly what the Go will. Mapping takes two passes.
 
 **Pass A, from probe output.** Probe lights each `key_ledN` for 0.7 seconds while printing its name. For each name, write which physical control glowed.
 

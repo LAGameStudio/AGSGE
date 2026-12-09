@@ -101,7 +101,16 @@ Call `host->audio_push(samples, frames)` with interleaved stereo signed 16-bit s
 
 ## SmartGlow lights
 
-`host->led_set(GSG_LED_*, brightness)` sets a light from 0 to 255. Logical lights are `DPAD`, `ABXY`, `SHOULDERS`, `KEYPAD`, `TRACKBALL`, `PADDLE`, `START_SELECT` and `COIN`. gsgsim glows each control group on its skin. gsgrun maps lights to `/sys/class/leds` entries through `gsg-leds.txt`, because physical numbering is unpublished.
+`host->led_set(GSG_LED_*, brightness)` sets a light from 0 to 255. Logical lights are `DPAD`, `ABXY`, `SHOULDERS`, `KEYPAD`, `TRACKBALL`, `PADDLE`, `START_SELECT` and `COIN`. gsgrun maps lights to `/sys/class/leds` entries through `gsg-leds.txt`, because physical numbering is unpublished.
+
+gsgsim backlights each control group on its skin: caps tint, rims and legends glow, and the trackball and paddle get light rings. Low levels show as a faint glow, as PWM does on a real backlight. The skin has two views, switched with **L** or `--lights cart|go`:
+
+| View | Skin shows | Use it to |
+|---|---|---|
+| Cart (default) | Every light at the level the cart set | Design a screen's light scheme |
+| Go | What gsgrun would write through `gsg-leds.txt`: unmapped lights stay dark, two lights on one LED fight over it, and `key_led13` never drops below 1 | Check a mapping before copying it to the card |
+
+The Go view reads `gsg-leds.txt` from `--leds FILE`, else beside the cart, else `gsg-data/go/<cart>/` (where Export for Go puts it), else the SDK's `tools/`. It reloads the file within a second of an edit. The inspector (F1) lists each light's cart level, Go level and route, and marks each route **verified**, **unverified** or **wrong LED**. Only `key_led13` (trackball ring) is verified so far; when an owner confirms another LED, add it to `GSG_LEDMAP_KNOWN` in `src/common/ledmap.h`, which gsgrun and gsgsim share.
 
 Light only controls a screen uses; that is what SmartGlow exists for.
 

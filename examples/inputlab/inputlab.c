@@ -1093,7 +1093,7 @@ static void draw_lights(gsgfx *g, const state *s, const gsg_host *h)
     gsgfx_text(g, 36, 482, 1, C_DIM, "On device, gsgrun routes each id through gsg-leds.txt beside this cart. A light that never");
     gsgfx_text(g, 36, 494, 1, C_DIM, "glows usually lacks a line there: map it from --probe output first (see INPUTLAB-CHECKLIST.md).");
     gsgfx_text(g, 36, 506, 1, C_DIM, "Trackball ring never goes fully dark on device, because it also powers the trackball.");
-    if (!strcmp(h->host_name, "gsgsim")) gsgfx_text(g, 36, 524, 1, C_DIM, "gsgsim: lights glow on device skin.");
+    if (!strcmp(h->host_name, "gsgsim")) gsgfx_text(g, 36, 524, 1, C_DIM, "gsgsim: lights glow on device skin. Press L to see them as the Go would, through gsg-leds.txt.");
 }
 
 static void draw_modes(gsgfx *g, const gsg_host *h)

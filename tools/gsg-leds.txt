@@ -4,5 +4,13 @@
 # Format: <light> <sysfs led name>   (one light may list several lines)
 # Lights: dpad abxy shoulders keypad trackball paddle start_select coin
 #
+# gsgsim reads this file too: press L in the simulator (or run with
+# --lights go) to see on the device skin exactly what the Go would light.
+# Edits take effect within a second while the simulator runs.
+#
+# VERIFIED on hardware (PR 4): key_led13 is the trackball ring. It also
+# powers the trackball, so gsgrun writes 1 when a cart asks for 0.
+trackball key_led13
+#
 # Example (UNVERIFIED - edit after probing):
 # keypad key_led11

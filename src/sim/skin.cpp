@@ -1,5 +1,6 @@
 #include "skin.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -49,13 +50,33 @@ constexpr float kKeyX0 = 1380.f, kKeyY0 = 424.f, kKeyW = 64.f, kKeyH = 52.f, kKe
 const int kKeyGrid[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 11};
 const char *kKeyLabel[12] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#"};
 
+// Perceived LED level. PWM at low duty looks brighter than linear, so a cart's
+// "dim" 20/255 still reads as a faint glow, as it does on a real backlight.
 float led_level(const SkinState &s, int led)
 {
-    if (!s.leds || led < 0 || led >= GSG_LED_COUNT) return 0.f;
-    return s.leds[led] / 255.f;
+    if (!s.leds || led < 0 || led >= GSG_LED_COUNT || !s.leds[led]) return 0.f;
+    return std::pow(s.leds[led] / 255.f, 0.55f);
 }
 
-const Color kGlow = rgba(0x38D6FF);
+const Color kGlow = rgba(0x38D6FF);        // SmartGlow light (colour not measured)
+const Color kLedCap = rgba(0x2A8FAE);      // cap tint when lit from below
+const Color kLegendOff = rgba(0x9AA0AE);
+const Color kLegendLit = rgba(0xE8FCFF);
+
+Color glow_a(float lv, float a) { return {kGlow.r, kGlow.g, kGlow.b, (uint8_t)std::min(255.f, a * lv)}; }
+
+// Backlit cap: tint the cap, light the rim and the legend.
+void backlit_pill(Draw &d, float x, float y, float w, float h, float rad, bool on, float lv, const char *label,
+                  float label_scale, float label_y)
+{
+    Color top = on ? rgba(0x6A7080) : rgba(0x3A3E48), bot = on ? rgba(0x4A505E) : rgba(0x24272E);
+    d.round_rect(x, y, w, h, rad, mix(top, kLedCap, lv * 0.6f), mix(bot, kLedCap, lv * 0.35f));
+    if (lv > 0) {
+        d.round_frame(x, y, w, h, rad, 2, glow_a(lv, 230));
+        d.glow(x + w / 2, label_y + 4 * label_scale, w * 0.45f, glow_a(lv, 70));
+    }
+    d.text_center(x + w / 2, label_y, label_scale, mix(kLegendOff, kLegendLit, lv), label);
+}
 
 }  // namespace
 
@@ -66,10 +87,9 @@ void Skin::draw(Draw &d, const SkinState &s, float ox, float oy) const
         if (p.y > 100) continue;
         bool on = s.held & p.bit;
         float lv = led_level(s, p.led);
-        if (lv > 0) d.glow(ox + p.x + p.w / 2, oy + p.y + 16, 90, {kGlow.r, kGlow.g, kGlow.b, (uint8_t)(90 * lv)});
-        Color top = on ? rgba(0x6A7080) : rgba(0x3A3E48), bot = on ? rgba(0x4A505E) : rgba(0x24272E);
-        d.round_rect(ox + p.x, oy + p.y + (on ? 6 : 0), p.w, p.h + 20, 14, top, bot);
-        d.text_center(ox + p.x + p.w / 2, oy + p.y + 12 + (on ? 6 : 0), 2, rgba(0xC8CCD8), p.label);
+        if (lv > 0) d.glow(ox + p.x + p.w / 2, oy + p.y + 16, 110, glow_a(lv, 120));
+        backlit_pill(d, ox + p.x, oy + p.y + (on ? 6 : 0), p.w, p.h + 20, 14, on, lv, p.label, 2,
+                     oy + p.y + 12 + (on ? 6 : 0));
     }
 
     // Body
@@ -91,8 +111,9 @@ void Skin::draw(Draw &d, const SkinState &s, float ox, float oy) const
     {
         float lv = led_level(s, GSG_LED_PADDLE);
         float cx = ox + PADDLE_X, cy = oy + PADDLE_Y;
-        if (lv > 0) d.glow(cx, cy, PADDLE_R + 46, {kGlow.r, kGlow.g, kGlow.b, (uint8_t)(140 * lv)});
+        if (lv > 0) d.glow(cx, cy, PADDLE_R + 50, glow_a(lv, 150));
         d.disc(cx, cy, PADDLE_R + 10, rgba(0x0B0C0E), rgba(0x1A1C21));
+        if (lv > 0) d.ring(cx, cy, PADDLE_R + 2, PADDLE_R + 10, glow_a(lv, 255), glow_a(lv, 90));   // light ring
         // Knurled edge
         for (int i = 0; i < 36; i++) {
             float a = s.paddle_angle + i * 2 * kPi / 36;
@@ -103,24 +124,33 @@ void Skin::draw(Draw &d, const SkinState &s, float ox, float oy) const
         float a = s.paddle_angle - kPi / 2;
         d.line(cx + std::cos(a) * 12, cy + std::sin(a) * 12, cx + std::cos(a) * (PADDLE_R - 12),
                cy + std::sin(a) * (PADDLE_R - 12), 6, rgba(0xF2F2F2));
-        d.text_center(cx, cy + PADDLE_R + 18, 1.5f, rgba(0x8A90A0), "PADDLE");
+        d.text_center(cx, cy + PADDLE_R + 18, 1.5f, mix(rgba(0x8A90A0), kLegendLit, lv * 0.8f), "PADDLE");
     }
 
     // ---- D-pad ----
     {
         float lv = led_level(s, GSG_LED_DPAD);
         float cx = ox + kPadX, cy = oy + kPadY;
-        if (lv > 0) d.glow(cx, cy, 130, {kGlow.r, kGlow.g, kGlow.b, (uint8_t)(110 * lv)});
+        if (lv > 0) d.glow(cx, cy, 140, glow_a(lv, 120));
         d.disc(cx, cy, 96, rgba(0x121317), rgba(0x1C1E23));
-        Color base_t = rgba(0x3B3F4A), base_b = rgba(0x262930);
-        d.round_rect(cx - kArm / 2, cy - kLen - kArm / 2 + 8, kArm, 2 * kLen + kArm - 16, 10, base_t, base_b);
-        d.round_rect(cx - kLen - kArm / 2 + 8, cy - kArm / 2, 2 * kLen + kArm - 16, kArm, 10, base_t, base_b);
+        if (lv > 0) d.ring(cx, cy, 88, 96, glow_a(lv, 60), glow_a(lv, 200));
+        Color base_t = mix(rgba(0x3B3F4A), kLedCap, lv * 0.5f), base_b = mix(rgba(0x262930), kLedCap, lv * 0.3f);
+        float vx = cx - kArm / 2, vy = cy - kLen - kArm / 2 + 8, vh = 2 * kLen + kArm - 16;
+        d.round_rect(vx, vy, kArm, vh, 10, base_t, base_b);
+        d.round_rect(vy - cy + cx, cy - kArm / 2, vh, kArm, 10, base_t, base_b);
+        if (lv > 0) {
+            d.round_frame(vx, vy, kArm, vh, 10, 2, glow_a(lv, 200));
+            d.round_frame(vy - cy + cx, cy - kArm / 2, vh, kArm, 10, 2, glow_a(lv, 200));
+            d.rect(cx - kArm / 2 + 2, cy - kArm / 2, kArm - 4, kArm, mix(base_t, base_b, 0.5f));   // hide the overlap seams
+            d.rect(cx - kArm / 2, cy - kArm / 2 + 2, kArm, kArm - 4, mix(base_t, base_b, 0.5f));
+        }
         struct { uint32_t bit; float dx, dy; } dirs[] = {
             {GSG_BTN_UP, 0, -1}, {GSG_BTN_DOWN, 0, 1}, {GSG_BTN_LEFT, -1, 0}, {GSG_BTN_RIGHT, 1, 0}};
         for (auto &dr : dirs) {
             float tx = cx + dr.dx * (kLen - 14), ty = cy + dr.dy * (kLen - 14);
             bool on = s.held & dr.bit;
-            Color c = on ? rgba(0xFFFFFF) : rgba(0x8A90A0);
+            Color c = on ? rgba(0xFFFFFF) : mix(rgba(0x8A90A0), kLegendLit, lv);
+            if (!on && lv > 0) d.glow(tx, ty, 26, glow_a(lv, 110));
             if (on) d.glow(tx, ty, 34, rgba(0xFFFFFF, 90));
             // Arrow
             float px = -dr.dy, py = dr.dx;
@@ -134,10 +164,12 @@ void Skin::draw(Draw &d, const SkinState &s, float ox, float oy) const
     {
         float lv = led_level(s, GSG_LED_TRACKBALL);
         float cx = ox + BALL_X, cy = oy + BALL_Y;
-        if (lv > 0 || s.mouse_captured)
-            d.glow(cx, cy, BALL_R + 50, {kGlow.r, kGlow.g, kGlow.b, (uint8_t)(150 * (s.mouse_captured ? 1.f : lv))});
+        float halo = s.mouse_captured ? std::max(lv, 0.6f) : lv;
+        if (halo > 0) d.glow(cx, cy, BALL_R + 54, glow_a(halo, 150));
         d.ring(cx, cy, BALL_R, BALL_R + 14, rgba(0x060607), rgba(0x2A2C33));
-        d.disc(cx, cy, BALL_R, rgba(0xE84A3A), rgba(0x7A1A14));
+        // Lit from below: the light ring shows round the ball and the ball's edge warms up.
+        if (lv > 0) d.ring(cx, cy, BALL_R - 2, BALL_R + 8, glow_a(lv, 255), glow_a(lv, 40));
+        d.disc(cx, cy, BALL_R, mix(rgba(0xE84A3A), rgba(0xFF8A70), lv * 0.35f), mix(rgba(0x7A1A14), rgba(0xD8606A), lv * 0.6f));
         // Rolling speckles: project a lattice that scrolls with accumulated motion.
         for (int gy = -3; gy <= 3; gy++)
             for (int gx = -3; gx <= 3; gx++) {
@@ -154,13 +186,14 @@ void Skin::draw(Draw &d, const SkinState &s, float ox, float oy) const
                        rgba(0x3A0A08, 0));
             }
         d.glow(cx - 22, cy - 26, 34, rgba(0xFFFFFF, 110));   // specular
-        d.text_center(cx, cy + BALL_R + 22, 1.5f, rgba(0x8A90A0), s.mouse_captured ? "CAPTURED" : "TRACKBALL");
+        d.text_center(cx, cy + BALL_R + 22, 1.5f, mix(rgba(0x8A90A0), kLegendLit, lv * 0.8f),
+                      s.mouse_captured ? "CAPTURED" : "TRACKBALL");
     }
 
     // ---- Face buttons ----
     {
         float lv = led_level(s, GSG_LED_ABXY);
-        if (lv > 0) d.glow(ox + kFaceX, oy + kFaceY, 140, {kGlow.r, kGlow.g, kGlow.b, (uint8_t)(100 * lv)});
+        if (lv > 0) d.glow(ox + kFaceX, oy + kFaceY, 150, glow_a(lv, 110));
         d.disc(ox + kFaceX, oy + kFaceY, 100, rgba(0x121317), rgba(0x1C1E23));
         for (const Face &f : kFace) {
             float bx = ox + kFaceX + f.dx * kFaceOff, by = oy + kFaceY + f.dy * kFaceOff;
@@ -168,8 +201,10 @@ void Skin::draw(Draw &d, const SkinState &s, float ox, float oy) const
             Color c = rgba(f.color);
             if (on) d.glow(bx, by, 52, {c.r, c.g, c.b, 160});
             d.disc(bx, by + 3, kFaceR, rgba(0x000000, 160), rgba(0x000000, 0));
+            if (lv > 0) d.ring(bx, by, kFaceR - 1, kFaceR + 6, glow_a(lv, 255), glow_a(lv, 30));   // light ring
             d.disc(bx, by + (on ? 2 : 0), kFaceR, on ? mix(c, rgba(0xFFFFFF), 0.35f) : c, mix(c, rgba(0x000000), 0.45f));
-            d.text_center(bx, by - 8 + (on ? 2 : 0), 2, rgba(0xFFFFFF), f.label);
+            if (lv > 0) d.glow(bx, by, 18, rgba(0xFFFFFF, (uint8_t)(90 * lv)));
+            d.text_center(bx, by - 8 + (on ? 2 : 0), 2, mix(rgba(0xE0E0E0), rgba(0xFFFFFF), lv), f.label);
         }
     }
 
@@ -177,18 +212,24 @@ void Skin::draw(Draw &d, const SkinState &s, float ox, float oy) const
     {
         float lv = led_level(s, GSG_LED_KEYPAD);
         float kw = 3 * kKeyW + 2 * kKeyGap, kh = 4 * kKeyH + 3 * kKeyGap;
-        if (lv > 0) d.glow(ox + kKeyX0 + kw / 2, oy + kKeyY0 + kh / 2, 190, {kGlow.r, kGlow.g, kGlow.b, (uint8_t)(90 * lv)});
+        if (lv > 0) d.glow(ox + kKeyX0 + kw / 2, oy + kKeyY0 + kh / 2, 200, glow_a(lv, 100));
         d.round_rect(ox + kKeyX0 - 14, oy + kKeyY0 - 14, kw + 28, kh + 28, 16, rgba(0x101114), rgba(0x17181C));
         for (int i = 0; i < 12; i++) {
             int bit = kKeyGrid[i];
             float kx = ox + kKeyX0 + (i % 3) * (kKeyW + kKeyGap), ky = oy + kKeyY0 + (i / 3) * (kKeyH + kKeyGap);
             bool on = s.keys & (1u << bit);
             if (on) d.glow(kx + kKeyW / 2, ky + kKeyH / 2, 50, rgba(0xFFD27A, 140));
-            d.round_rect(kx, ky + (on ? 2 : 0), kKeyW, kKeyH, 9, on ? rgba(0x8E8670) : rgba(0x4A4D57),
-                         on ? rgba(0x5E5848) : rgba(0x2F3138));
-            d.text_center(kx + kKeyW / 2, ky + kKeyH / 2 - 8 + (on ? 2 : 0), 2, rgba(0xF0F0F0), kKeyLabel[bit]);
+            float ky2 = ky + (on ? 2 : 0);
+            d.round_rect(kx, ky2, kKeyW, kKeyH, 9, on ? rgba(0x8E8670) : mix(rgba(0x4A4D57), kLedCap, lv * 0.55f),
+                         on ? rgba(0x5E5848) : mix(rgba(0x2F3138), kLedCap, lv * 0.3f));
+            if (lv > 0) {
+                d.round_frame(kx, ky2, kKeyW, kKeyH, 9, 2, glow_a(lv, 220));
+                d.glow(kx + kKeyW / 2, ky2 + kKeyH / 2, 22, glow_a(lv, 90));
+            }
+            d.text_center(kx + kKeyW / 2, ky2 + kKeyH / 2 - 8, 2, mix(rgba(0xD8DAE0), kLegendLit, lv), kKeyLabel[bit]);
         }
-        d.text_center(ox + kKeyX0 + kw / 2, oy + kKeyY0 + kh + 22, 1.5f, rgba(0x8A90A0), "KEYPAD");
+        d.text_center(ox + kKeyX0 + kw / 2, oy + kKeyY0 + kh + 22, 1.5f, mix(rgba(0x8A90A0), kLegendLit, lv * 0.8f),
+                      "KEYPAD");
     }
 
     // ---- System buttons ----
@@ -196,10 +237,15 @@ void Skin::draw(Draw &d, const SkinState &s, float ox, float oy) const
         if (p.y < 100) continue;
         bool on = s.held & p.bit;
         float lv = led_level(s, p.led);
-        if (lv > 0) d.glow(ox + p.x + p.w / 2, oy + p.y + p.h / 2, 70, {kGlow.r, kGlow.g, kGlow.b, (uint8_t)(110 * lv)});
-        d.round_rect(ox + p.x, oy + p.y + (on ? 2 : 0), p.w, p.h, p.h / 2, on ? rgba(0x7A808E) : rgba(0x3A3E48),
-                     on ? rgba(0x555A66) : rgba(0x24272E));
-        d.text_center(ox + p.x + p.w / 2, oy + p.y + p.h / 2 - 6 + (on ? 2 : 0), 1.5f, rgba(0xD0D4DE), p.label);
+        if (lv > 0) d.glow(ox + p.x + p.w / 2, oy + p.y + p.h / 2, 80, glow_a(lv, 120));
+        backlit_pill(d, ox + p.x, oy + p.y + (on ? 2 : 0), p.w, p.h, p.h / 2, on, lv, p.label, 1.5f,
+                     oy + p.y + p.h / 2 - 6 + (on ? 2 : 0));
+    }
+
+    // Which lights the skin shows: the cart's request, or the Go's result through gsg-leds.txt.
+    if (s.lights_caption) {
+        Color c = s.lights_go ? rgba(0xFFB547) : rgba(0x6B7080);
+        d.text(ox + 330, oy + 62, 1.5f, c, s.lights_caption);
     }
 
     // Volume indicator (top right)

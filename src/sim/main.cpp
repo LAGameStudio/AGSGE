@@ -12,10 +12,12 @@
 #include <vector>
 
 #include "../common/input_builder.h"
+#include "../common/ledmap.h"
 #include "../common/platform.h"
 #include "desktop.h"
 #include "draw.h"
 #include "go_export.h"
+#include "leds.h"
 #include "machine.h"
 #include "menu.h"
 #include "replay.h"
@@ -44,6 +46,10 @@ void usage()
         "  --screenshot FILE    with --headless: save last frame as BMP\n"
         "  --screen-only        start with bare 1024x600 view\n"
         "  --inspector          start with inspector panel open\n"
+        "  --lights cart|go     skin shows the lights the cart sets (cart, default) or what the Go\n"
+        "                       would light through gsg-leds.txt (go); L toggles while running\n"
+        "  --leds FILE          gsg-leds.txt for the Go view (default: beside cart, then\n"
+        "                       DATA/go/<cart>/, then the SDK's tools/)\n"
         "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, spin=-1, ball=12,-4, key=5,\n"
         "                       thumbl, thumbr, volup, voldown, ballleft, ballright, ballmid\n"
         "  --input F-G:SPEC     hold buttons/keys in SPEC from frame F through frame G\n"
@@ -74,6 +80,8 @@ void print_keys()
         "  Thumb L / R      F, G  (BTN_THUMBL/R; physical control unconfirmed)\n"
         "  Trackball keys   with mouse captured: left = A + ball left, right = B + ball right\n"
         "  Any control      click or hold it on device skin\n"
+        "Lights\n"
+        "  L                switch skin between cart view and Go view (lights routed through gsg-leds.txt)\n"
         "Simulator menu     right-click (Menu key or Shift+F10 also open it)\n"
         "  Load from...     pick any cart (.so/.dll) or .gsgrec recording\n"
         "  Diagnostic Cart  Input Lab;   Lumen  demo game\n"
@@ -167,6 +175,8 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> core_opts;
     long headless = -1;
     bool screen_only = false, inspector = false;
+    bool lights_go = false;
+    std::string leds;
     bool export_go = false, export_plan = false;
     std::string export_to;
 };
@@ -199,6 +209,13 @@ bool parse_args(int argc, char **argv, Options &o)
         else if (a == "--exit-after") { std::string n; if (!next(n)) return false; o.exit_after = atol(n.c_str()); }
         else if (a == "--ui-shot") { if (!next(o.ui_shot)) return false; }
         else if (a == "--inspector") o.inspector = true;
+        else if (a == "--leds") { if (!next(o.leds)) return false; }
+        else if (a == "--lights") {
+            std::string v;
+            if (!next(v)) return false;
+            if (v != "go" && v != "cart") { fprintf(stderr, "--lights expects cart or go\n"); return false; }
+            o.lights_go = v == "go";
+        }
         else if (a == "--export-go") o.export_go = true;
         else if (a == "--export-plan") o.export_plan = true;
         else if (a == "--export-to") { if (!next(o.export_to)) return false; o.export_go = true; }
@@ -275,6 +292,20 @@ int run_headless(Options &o)
         printf("gsgsim: recorded %zu frames to %s\n", out.inputs.size(), o.record.c_str());
     }
     for (auto &w : m->watches()) printf("  watch %s = %s\n", w.name.c_str(), w.value.c_str());
+    if ((o.lights_go || !o.leds.empty()) && m->leds()) {
+        LedRouter router;
+        router.locate(o.leds, o.core.empty() ? o.content : "", o.data_dir);
+        router.apply(m->leds());
+        printf("gsgsim: lights through %s\n", router.path().empty() ? "(no gsg-leds.txt)" : router.path().c_str());
+        for (const std::string &w : router.warnings()) printf("  warning %s\n", w.c_str());
+        for (int i = 0; i < GSG_LED_COUNT; i++) {
+            std::string to;
+            for (const LedRoute &r : router.routes(i)) to += " " + r.sysfs + (r.verified ? "(verified)" : r.known_light >= 0 ? "(wrong LED)" : "(unverified)");
+            printf("  light %s cart=%u go=%u ->%s\n", GSG_LEDMAP_NAMES[i], m->leds()[i], router.go_view()[i],
+                   to.empty() ? " unmapped" : to.c_str());
+        }
+        for (const auto &kv : router.physical()) printf("  sysfs %s = %u\n", kv.first.c_str(), kv.second);
+    }
     if (!o.screenshot.empty()) {
         if (!save_bmp(m->frame(), o.screenshot)) { fprintf(stderr, "gsgsim: screenshot failed\n"); return 1; }
         printf("gsgsim: wrote %s\n", o.screenshot.c_str());
@@ -319,6 +350,8 @@ private:
     void render(bool present = true);
     void draw_screen(float x, float y, float w, float h);
     void draw_inspector(float x, float y, float w, float h);
+    float draw_lights_panel(float x, float y);
+    void update_lights();
     void toggle_record();
     void start_replay(const std::string &path);
     void screenshot();
@@ -356,6 +389,11 @@ private:
     std::unique_ptr<Draw> draw_;
     Skin skin_;
     SkinState skin_state_;
+    LedRouter leds_;
+    bool lights_go_ = false;
+    std::string lights_caption_;
+    uint32_t leds_poll_at_ = 0;
+    void locate_leds() { leds_.locate(opt_.leds, opt_.core.empty() ? opt_.content : "", opt_.data_dir); }
 
     // Input
     InputBuilder ib_;
@@ -570,7 +608,13 @@ void App::handle_event(const SDL_Event &e)
         case SDLK_F6: mem_region_++; mem_scroll_ = 0; mem_prev_.clear(); return;
         case SDLK_F7: toggle_record(); return;
         case SDLK_F8: if (!last_rec_path_.empty()) start_replay(last_rec_path_); else status("no recording yet (F7)"); return;
-        case SDLK_F10: m_->reset(); rewind_.clear(); rewind_bytes_ = 0; status("reset"); return;
+        case SDLK_F10: m_->reset(); leds_.reset(); rewind_.clear(); rewind_bytes_ = 0; status("reset"); return;
+        case SDLK_l:
+            lights_go_ = !lights_go_;
+            status(lights_go_ ? "lights: Go view, through " + (leds_.path().empty() ? std::string("no gsg-leds.txt")
+                                                                                    : base_name(leds_.path()))
+                              : "lights: cart view, as the cart sets them");
+            return;
         case SDLK_F11: {
             bool fs = SDL_GetWindowFlags(win_) & SDL_WINDOW_FULLSCREEN_DESKTOP;
             SDL_SetWindowFullscreen(win_, fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -908,6 +952,7 @@ bool App::load_path(const std::string &path)
     m_ = std::move(nm);
     opt_.content = path;
     opt_.core.clear();
+    locate_leds();
     rewind_.clear();
     rewind_bytes_ = 0;
     mem_prev_.clear();
@@ -1087,6 +1132,75 @@ static std::string hex2(uint8_t v)
     return b;
 }
 
+void App::update_lights()
+{
+    uint32_t now = SDL_GetTicks();
+    if (now >= leds_poll_at_) {   // pick up edits to gsg-leds.txt while the cart runs
+        leds_poll_at_ = now + 1000;
+        if (leds_.poll()) status("reloaded " + leds_.path());
+    }
+    leds_.apply(m_->leds());
+    if (!m_->leds()) { lights_caption_.clear(); return; }
+    char buf[96];
+    if (!lights_go_) snprintf(buf, sizeof buf, "LIGHTS: CART VIEW   (L: GO VIEW)");
+    else if (leds_.path().empty() || !file_exists(leds_.path()))
+        snprintf(buf, sizeof buf, "LIGHTS: GO VIEW   NO GSG-LEDS.TXT   (L)");
+    else
+        snprintf(buf, sizeof buf, "LIGHTS: GO VIEW   %d/%d MAPPED, %d VERIFIED   (L)", leds_.mapped_count(), GSG_LED_COUNT,
+                 leds_.verified_count());
+    lights_caption_ = buf;
+}
+
+// Each light: what the cart set, what the Go would show, and where gsg-leds.txt sends it.
+float App::draw_lights_panel(float cx, float cy)
+{
+    Draw &d = *draw_;
+    const Color hi = rgba(0xE8ECF4), dim = rgba(0x7C8394), accent = rgba(0x38D6FF), warn = rgba(0xFFB547),
+                good = rgba(0x5BE08A), bad = rgba(0xFF6A6A);
+    const uint8_t *cart = m_->leds(), *go = leds_.go_view();
+    d.text(cx, cy, 1.5f, accent, lights_go_ ? "LIGHTS  skin: Go view  (L)" : "LIGHTS  skin: cart view  (L)");
+    cy += 20;
+    std::string file = leds_.path();
+    bool have = !file.empty() && file_exists(file);
+    if (file.empty()) file = "none found: copy tools/gsg-leds.txt beside the cart";
+    else if (file.size() > 52) file = "..." + file.substr(file.size() - 49);
+    d.text(cx, cy, 1, have ? dim : warn, "map " + file + (have || leds_.path().empty() ? "" : " (missing)"));
+    cy += 14;
+    d.text(cx + 32, cy, 1, rgba(0x5A6070), "light       cart  go   route on device");
+    cy += 13;
+    char buf[32];
+    for (int i = 0; i < GSG_LED_COUNT; i++) {
+        Color cc = mix(rgba(0x1D2027), accent, cart[i] / 255.f), gc = mix(rgba(0x1D2027), accent, go[i] / 255.f);
+        d.disc(cx + 6, cy + 4, 5, cc, cc);
+        d.disc(cx + 20, cy + 4, 5, gc, gc);
+        d.text(cx + 32, cy, 1, hi, GSG_LEDMAP_NAMES[i]);
+        snprintf(buf, sizeof buf, "%3u", cart[i]);
+        d.text(cx + 128, cy, 1, hi, buf);
+        snprintf(buf, sizeof buf, "%3u", go[i]);
+        d.text(cx + 168, cy, 1, go[i] == cart[i] ? hi : warn, buf);
+        float rx = cx + 208;
+        const auto &routes = leds_.routes(i);
+        if (routes.empty())
+            d.text(rx, cy, 1, i == GSG_LED_TRACKBALL ? dim : bad,
+                   i == GSG_LED_TRACKBALL ? "unmapped: ring stays at power level" : "unmapped: dark on device");
+        for (const LedRoute &r : routes) {
+            rx += d.text(rx, cy, 1, hi, r.sysfs) + 4;
+            Color tc = r.verified ? good : r.known_light >= 0 ? bad : warn;
+            rx += d.text(rx, cy, 1, tc, r.verified ? "verified" : r.known_light >= 0 ? "wrong LED" : "unverified") + 10;
+        }
+        cy += 13;
+    }
+    for (const std::string &w : leds_.warnings()) {
+        d.text(cx, cy, 1, bad, w.substr(0, 68));
+        cy += 13;
+    }
+    std::string phys = "sysfs";
+    for (const auto &kv : leds_.physical()) phys += " " + kv.first + "=" + std::to_string(kv.second);
+    d.text(cx, cy, 1, dim, phys.substr(0, 68));
+    cy += 14;
+    return cy;
+}
+
 void App::draw_inspector(float x, float y, float w, float h)
 {
     Draw &d = *draw_;
@@ -1137,18 +1251,8 @@ void App::draw_inspector(float x, float y, float w, float h)
     }
     line(ax, dim, 1.25f);
 
-    // LEDs
-    if (const uint8_t *l = m_->leds()) {
-        static const char *ln[GSG_LED_COUNT] = {"dpad", "abxy", "shldr", "keys", "ball", "paddle", "st/sl", "coin"};
-        float lx = cx;
-        for (int i = 0; i < GSG_LED_COUNT; i++) {
-            Color c = mix(rgba(0x1D2027), rgba(0x38D6FF), l[i] / 255.f);
-            d.disc(lx + 6, cy + 6, 6, c, c);
-            d.text(lx + 16, cy + 2, 1, dim, ln[i]);
-            lx += 66;
-        }
-        cy += 22;
-    }
+    // Lights
+    if (m_->leds()) cy = draw_lights_panel(cx, cy);
     cy += 4;
 
     // Watches
@@ -1231,6 +1335,7 @@ void App::render(bool present)
     SDL_SetRenderDrawColor(ren_, 10, 11, 13, 255);
     SDL_RenderClear(ren_);
     draw_->rect_v(0, 0, lw, lh, rgba(0x1B1D22), rgba(0x0A0B0D));
+    update_lights();
 
     if (screen_only_) {
         draw_screen(0, (lh - GSG_SCREEN_H) / 2, GSG_SCREEN_W, GSG_SCREEN_H);
@@ -1240,7 +1345,9 @@ void App::render(bool present)
         skin_state_.paddle_angle = paddle_ / 32768.f * 3.14159265f;   // wraps with the spinner, no jump
         skin_state_.ball_x = ball_accum_x_;
         skin_state_.ball_y = ball_accum_y_;
-        skin_state_.leds = m_->leds();
+        skin_state_.leds = lights_go_ && m_->leds() ? leds_.go_view() : m_->leds();
+        skin_state_.lights_go = lights_go_;
+        skin_state_.lights_caption = lights_caption_.c_str();
         skin_state_.mouse_captured = captured_;
         skin_state_.volume = volume_;
         skin_.draw(*draw_, skin_state_, 0, 0);
@@ -1280,6 +1387,8 @@ int App::run()
     SDL_SetWindowTitle(win_, ("gsgsim - " + m_->title()).c_str());
     inspector_ = opt_.inspector;
     screen_only_ = opt_.screen_only;
+    lights_go_ = opt_.lights_go;
+    locate_leds();
     open_audio();
     if (!opt_.replay.empty()) start_replay(opt_.replay);
     if (!opt_.record.empty()) toggle_record();
