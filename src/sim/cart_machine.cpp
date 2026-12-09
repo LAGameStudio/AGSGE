@@ -55,6 +55,7 @@ public:
         host_.data_dir = data_dir_.c_str();
         host_.raw_events = &CartMachine::cb_raw_events;
         host_.raw_device_name = &CartMachine::cb_raw_device_name;
+        host_.set_view = &CartMachine::cb_set_view;
     }
 
     ~CartMachine() override
@@ -88,10 +89,14 @@ public:
     {
         FrameView v;
         v.pixels = fb_.data();
-        v.width = GSG_SCREEN_W;
-        v.height = GSG_SCREEN_H;
+        v.width = view_w_;
+        v.height = view_h_;
         v.pitch_bytes = GSG_SCREEN_W * 2;
         v.format = PixelFormat::RGB565;
+        if (view_w_ != GSG_SCREEN_W || view_h_ != GSG_SCREEN_H) {
+            view_screen_size(view_w_, view_h_, &v.screen_w, &v.screen_h);
+            v.aspect = (float)v.screen_w / (float)v.screen_h;
+        }
         return v;
     }
 
@@ -367,12 +372,20 @@ private:
     {
         if (g_active && label) global_log().add(g_active->frame_count, 3, label);
     }
+    static int cb_set_view(int w, int h)
+    {
+        if (!g_active || w < 16 || h < 16 || w > GSG_SCREEN_W || h > GSG_SCREEN_H) return 0;
+        g_active->view_w_ = w;
+        g_active->view_h_ = h;
+        return 1;
+    }
 
     std::string path_, data_dir_;
     void *lib_ = nullptr;
     const gsg_cart *cart_ = nullptr;
     gsg_host host_;
     std::vector<uint16_t> fb_;
+    int view_w_ = GSG_SCREEN_W, view_h_ = GSG_SCREEN_H;
     std::vector<uint8_t> state_;
     std::vector<int16_t> audio_;
     std::vector<Watch> watches_;

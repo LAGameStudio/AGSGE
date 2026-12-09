@@ -282,6 +282,16 @@ bool save_bmp(const FrameView &fv, const std::string &path)
     SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom((void *)fv.pixels, fv.width, fv.height,
                                                         fv.format == PixelFormat::RGB565 ? 16 : 32, fv.pitch_bytes, fmt);
     if (!s) return false;
+    if (fv.screen_w > 0) {   // cart view: save what the device screen shows
+        SDL_Surface *full = SDL_CreateRGBSurfaceWithFormat(0, GSG_SCREEN_W, GSG_SCREEN_H, 16, SDL_PIXELFORMAT_RGB565);
+        if (full) {
+            SDL_FillRect(full, nullptr, 0);
+            SDL_Rect dst = {(GSG_SCREEN_W - fv.screen_w) / 2, (GSG_SCREEN_H - fv.screen_h) / 2, fv.screen_w, fv.screen_h};
+            SDL_BlitScaled(s, nullptr, full, &dst);
+            SDL_FreeSurface(s);
+            s = full;
+        }
+    }
     bool ok = SDL_SaveBMP(s, path.c_str()) == 0;
     SDL_FreeSurface(s);
     return ok;
@@ -1182,6 +1192,7 @@ void App::draw_screen(float x, float y, float w, float h)
     float dw = w, dh = w / aspect;
     if (dh > h) { dh = h; dw = h * aspect; }
     if (fv.width == GSG_SCREEN_W && fv.height == GSG_SCREEN_H) { dw = w; dh = h; }
+    if (fv.screen_w > 0) { dw = w * fv.screen_w / GSG_SCREEN_W; dh = h * fv.screen_h / GSG_SCREEN_H; }
     SDL_FRect dst = {x + (w - dw) / 2, y + (h - dh) / 2, dw, dh};
     SDL_RenderCopyF(ren_, screen_tex_, nullptr, &dst);
 }

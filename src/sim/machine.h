@@ -25,7 +25,19 @@ struct FrameView {
     int pitch_bytes = 0;
     PixelFormat format = PixelFormat::RGB565;
     float aspect = 0.f;   // display aspect; 0 means width/height
+    // Cart view (gsg_host::set_view): picture is shown on a GSG_SCREEN_W x
+    // GSG_SCREEN_H screen at screen_w x screen_h, centred; 0 means fill.
+    int screen_w = 0, screen_h = 0;
 };
+
+// Size a cart view is shown at on device: largest whole multiple that fits,
+// else fill. Matches gsgrun.
+inline void view_screen_size(int w, int h, int *sw, int *sh)
+{
+    int s = GSG_SCREEN_W / w < GSG_SCREEN_H / h ? GSG_SCREEN_W / w : GSG_SCREEN_H / h;
+    if (s >= 1) { *sw = w * s; *sh = h * s; }
+    else { *sw = GSG_SCREEN_W; *sh = GSG_SCREEN_H; }
+}
 
 struct MemoryRegion {
     std::string name;
