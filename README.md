@@ -110,7 +110,7 @@ Same export from a terminal: `gsgsim --export-go build/bin/mygame.so`, with `--e
 | Home, Coin | H, C | Guide, Misc |
 | Keypad 0–9 | number row or numpad | click keys on skin |
 | Keypad \*, # | `[` and `]`, or numpad \* and / | click keys on skin |
-| Paddle | `,` and `.` | mouse wheel, drag knob, left stick |
+| Spinner (paddle) | `,` and `.` | mouse wheel, drag knob, left stick sets spin speed |
 | Trackball | none | middle-click captures mouse (Esc releases), drag ball, right stick |
 | Volume | `-` and `=` | none |
 | Thumb L, Thumb R | F, G | none |
@@ -205,13 +205,13 @@ GameStation Go stands apart because of its controls. Games that use them well fe
 
 | Control | Read it from | Design advice |
 |---|---|---|
-| Paddle | `in->paddle` (−32768 to 32767), `in->paddle_delta` | It is an absolute position, like a volume knob with stops. Map it directly to an angle or a horizontal position, not to speed. |
+| Spinner | `in->paddle_delta`, `in->paddle` | It is an endless spinner with no stops. Steer or scroll by `paddle_delta`; `paddle` wraps around, so use it only as an angle. |
 | Trackball | `in->trackball_dx`, `in->trackball_dy` | Counts since last frame. Add them to a cursor or aim point; multiply by a sensitivity setting your player can adjust. |
 | Keypad | `in->keys_pressed & GSG_KEY(n)`, `GSG_KEY_STAR`, `GSG_KEY_POUND` | Twelve direct-access keys. Use them for menus, weapon slots, or a 3×3 map of screen regions as Lumen does. |
 | D-pad, ABXY, shoulders | `in->held`, `in->pressed`, `in->released` with `GSG_BTN_*` | Use `pressed` for single actions such as fire or jump, and `held` for movement. |
 | SmartGlow lights | `host->led_set(GSG_LED_KEYPAD, 255)` | Light only controls a screen uses. Dim everything else, so players see at a glance what to touch. |
 
-The built-in spinner on GameStation Go updates the paddle position. Lumen also turns its shield with the D-pad and shoulders. Coin support is still unconfirmed.
+The built-in spinner sends relative detents and never runs out of travel. Spinner and keypad may need different firmware key modes; see [docs/INPUT-MODES.md](docs/INPUT-MODES.md). Lumen also turns its shield with the D-pad and shoulders. Coin support is still unconfirmed.
 
 Screen and performance budget:
 

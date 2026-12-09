@@ -42,12 +42,12 @@ Research date: 8 December 2026.
 | Select | `agpio-keys` | `BTN_MODE` (316) | Verified |
 | Start | `agpio-keys` | `BTN_TR` (311) | Verified |
 | Home | `agpio-keys` | `KEY_HOME` | Verified |
-| Keypad 0–9 | `agpio-keys` | `KEY_KP0`–`KEY_KP9` | Verified |
-| Keypad \* / # | `agpio-keys` | `KEY_9` / `KEY_0` (quirk) | Verified |
+| Keypad 0–9 | `agpio-keys` | `KEY_KP0`–`KEY_KP9` | In community ports; silent in key mode 25 on a tester's unit ([INPUT-MODES.md](INPUT-MODES.md)) |
+| Keypad \* / # | `agpio-keys` | `KEY_9` / `KEY_0` (quirk) | Same as keypad 0–9 |
 | Trackball | USB "XC Track Ball" (ff11:fe01), mouse-class | `REL_Z`, `REL_RX` | Verified [jtek] |
 | Wireless trackball | LiteStar PC-GamePad receiver | `REL_Z`, `REL_RX` on the relative-motion interface | Verified [jtek] |
 | Volume rocker | `zadc-keys` | `KEY_VOLUMEDOWN` (114) / `KEY_VOLUMEUP` (115) | Verified |
-| Spinner (SDK paddle) | `agpio-keys` | Signed `REL_X` detents in firmware key mode 25 | Verified on hardware |
+| Spinner (SDK paddle) | `agpio-keys` | Signed `REL_X` detents in firmware key mode 25; endless, no stops | Verified on hardware |
 | Coin / credit button | unknown | unknown | **Unconfirmed** |
 | Thumb L / Thumb R | `agpio-keys` | `BTN_THUMBL` (317) / `BTN_THUMBR` (318) | **Unconfirmed**: in [jtek]'s button map as "left/right stick" with no named physical control |
 | Trackball buttons | trackball device | `BTN_LEFT` (272), `BTN_RIGHT` (273), `BTN_MIDDLE` (274) | **Unconfirmed**: [jtek] handles them for menus; physical buttons unnamed |
@@ -56,6 +56,7 @@ Research date: 8 December 2026.
 Notes that matter when writing input code:
 
 - Firmware creates two `agpio-keys` instances with different key sets; read both.
+- The firmware key mode (`/sys/devices/platform/usb_control/key_mode`) decides which codes the built-in controls send. What each mode enables is unconfirmed; see [INPUT-MODES.md](INPUT-MODES.md).
 - In game mode, firmware remaps volume keys onto other inputs, which produces phantom presses. Drop game input that arrives while a volume key is held, as [jtek] does.
 - SDL button numbering differs between firmware SDL and SDL 2.28.5 bundled by ports, so do not hard-code SDL joystick indices. gsgrun reads evdev codes for this reason.
 - A wireless gamepad pairs through a proprietary receiver as "LiteStar PC-GamePad" and emits no hotplug event [jtek].

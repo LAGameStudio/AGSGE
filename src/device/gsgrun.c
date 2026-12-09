@@ -39,6 +39,7 @@ typedef struct {
     uint32_t held;
     uint16_t keys, aux;
     int32_t dx, dy, paddle;
+    bool paddle_absolute;   /* last paddle event came from an ABS axis with stops */
 } raw_input;
 
 typedef struct {
@@ -48,6 +49,7 @@ typedef struct {
 } prev_input;
 
 static int16_t clamp16(int64_t v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+static int16_t wrap16(int64_t v) { return (int16_t)(uint16_t)(uint64_t)v; }
 
 static gsg_input build_input(const raw_input *r, prev_input *p, uint64_t frame)
 {
@@ -65,8 +67,10 @@ static gsg_input build_input(const raw_input *r, prev_input *p, uint64_t frame)
     in.aux_released = (uint16_t)(~r->aux & p->aux);
     in.trackball_dx = clamp16(r->dx);
     in.trackball_dy = clamp16(r->dy);
-    in.paddle = clamp16(r->paddle);
-    in.paddle_delta = clamp16(in.paddle - p->paddle);
+    /* The Go's spinner is endless: position wraps and delta takes the short way round. */
+    in.paddle = r->paddle_absolute ? clamp16(r->paddle) : wrap16(r->paddle);
+    in.paddle_delta = r->paddle_absolute ? clamp16(in.paddle - p->paddle) : wrap16(in.paddle - p->paddle);
+    in.paddle_flags = r->paddle_absolute ? 0 : GSG_PADDLE_SPINNER;
     p->held = r->held;
     p->keys = r->keys;
     p->aux = r->aux;
@@ -301,14 +305,16 @@ static bool translate_event(dev *d, const struct input_event *ev, raw_input *raw
             return x || y;
         } else if ((d->roles & ROLE_PADDLE) && ((ev->code == REL_X && d->spinner_x) ||
                    ev->code == REL_DIAL || ev->code == REL_WHEEL || ev->code == REL_HWHEEL)) {
-            /* Saturate on each update so reversing at the end responds immediately. */
-            raw->paddle = clamp16(raw->paddle + (int64_t)ev->value * 512);
+            /* Endless spinner: wrap, never saturate, so it keeps registering. */
+            raw->paddle = wrap16(raw->paddle + (int64_t)ev->value * GSG_SPINNER_DETENT);
+            raw->paddle_absolute = false;
             return true;
         }
     } else if (ev->type == EV_ABS && d->roles) {
         if (ev->code == d->paddle_axis) {
             int64_t range = (int64_t)d->abs_max - d->abs_min;
             raw->paddle = clamp16(((int64_t)ev->value - d->abs_min) * 65535 / range - 32768);
+            raw->paddle_absolute = true;
             return true;
         } else if ((d->roles & ROLE_KEYS) && ev->code == ABS_HAT0X) {
             d->dpad_hat &= ~(uint32_t)(GSG_BTN_LEFT | GSG_BTN_RIGHT);

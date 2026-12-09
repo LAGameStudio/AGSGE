@@ -42,14 +42,15 @@ If a hot reload changes `state_size`, gsgsim logs a warning and restarts the car
 | `held`, `pressed`, `released` | `GSG_BTN_*` bitmasks: current state, went down this frame, went up this frame |
 | `keys_held`, `keys_pressed`, `keys_released` | Keypad bitmasks: `GSG_KEY(0)`…`GSG_KEY(9)`, `GSG_KEY_STAR`, `GSG_KEY_POUND` |
 | `trackball_dx`, `trackball_dy` | Counts moved since last frame; +x is right, +y is down |
-| `paddle` | Absolute paddle position from −32768 to 32767 |
-| `paddle_delta` | Change since last frame |
+| `paddle` | Paddle position. On the Go's spinner it wraps around and never stops |
+| `paddle_delta` | Movement since last frame, in `GSG_SPINNER_DETENT` (512) units per detent; never stops at an end |
+| `paddle_flags` | `GSG_PADDLE_SPINNER` when the paddle is an endless spinner; clear for an absolute paddle with stops |
 
 Buttons: `GSG_BTN_UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `SELECT`, `START`, `HOME`, `COIN`.
 
 `aux_held`, `aux_pressed` and `aux_released` report thumb buttons, volume keys and trackball buttons; see [Diagnostic inputs](#diagnostic-inputs).
 
-gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in spinner moves the paddle position by relative detents. gsgrun clamps that position to the paddle range and responds immediately when the spinner reverses at either limit. Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
+gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in paddle is an endless spinner: read `paddle_delta` for movement, and treat `paddle` as an angle only if wrap-around suits the game. Each launcher sets the firmware key mode the game declares (`gsg:key-mode N` in its source, default 25) and restores the previous mode on exit; see [INPUT-MODES.md](INPUT-MODES.md). Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
 
 ## Diagnostic inputs
 

@@ -15,6 +15,12 @@
  * Every control is under test, so navigation uses chords nobody presses by
  * accident: hold Select + Start for a page turn, hold * + # to reset.
  *
+ * On GameStation Go, Input Lab reads evdev itself (il_direct.h) instead of
+ * trusting gsgrun's mapping, and its Modes page sweeps firmware key modes to
+ * record which codes each mode sends. On gsgsim it uses host raw events.
+ *
+ * Launcher key mode (read by tools/build-device.sh): gsg:key-mode 25
+ *
  * Controls marked PENDING have no hardware confirmation yet (docs/HARDWARE.md):
  * Coin, Thumb L/R and trackball buttons. They may not exist on a given unit;
  * a tester reports what happens rather than treating silence as a fault.
@@ -22,6 +28,7 @@
 #include <gsg/gfx.h>
 #include <math.h>
 #include <string.h>
+#include "il_direct.h"
 
 /* ---- control catalogue --------------------------------------------------- */
 enum { K_BTN, K_KEY, K_AUX };
@@ -81,8 +88,8 @@ enum {
 #define HIST_N 240
 #define TRAIL_N 32
 
-enum { PAGE_OVERVIEW, PAGE_EVENTS, PAGE_STATS, PAGE_LIGHTS, PAGE_REPORT, PAGE_COUNT };
-static const char *PAGE_NAME[PAGE_COUNT] = {"OVERVIEW", "RAW EVENTS", "STATISTICS", "LIGHTS", "REPORT"};
+enum { PAGE_OVERVIEW, PAGE_EVENTS, PAGE_STATS, PAGE_LIGHTS, PAGE_REPORT, PAGE_MODES, PAGE_COUNT };
+static const char *PAGE_NAME[PAGE_COUNT] = {"OVERVIEW", "RAW EVENTS", "STATISTICS", "LIGHTS", "REPORT", "KEY MODES"};
 
 typedef struct {
     uint32_t presses, releases, chatter, bounce, phantom;
@@ -122,7 +129,7 @@ typedef struct state {
     uint8_t ball_hist[HIST_N];
     int32_t hist_pos;
     /* raw */
-    int32_t raw_mode;           /* 0 none, 1 hardware, 2 simulated */
+    int32_t raw_mode;           /* 0 none, 1 hardware via host, 2 simulated, 3 direct evdev */
     uint32_t raw_total, raw_unmapped;
     int32_t log_pos;
     logent log[LOG_N];
@@ -196,6 +203,15 @@ static const char *code_name(int type, int code)
 }
 
 static const char *type_name(int type) { return type == 1 ? "KEY" : type == 2 ? "REL" : type == 3 ? "ABS" : "?"; }
+
+static const char *dev_name(const gsg_host *h, int device)
+{
+    if (IL.active) return il_node_name(device);
+    return h->raw_device_name ? h->raw_device_name(device) : NULL;
+}
+
+/* Per-control kind and bit, for il_direct's code-to-control rebuild. */
+static uint8_t CTL_KIND[N_DIG], CTL_BIT[N_DIG];
 
 static int frames_ms(int32_t f) { return (int)((f * 1000 + 30) / 60); }
 
@@ -305,7 +321,9 @@ static void note_detents(state *s, int32_t det, uint32_t t_us)
 static void process_raw(state *s, const gsg_host *h)
 {
     const gsg_raw_event *ev = NULL;
-    int n = h->raw_events ? h->raw_events(&ev) : -1;
+    int n;
+    if (IL.active) { ev = IL.ev; n = IL.nev; s->raw_mode = 3; }
+    else n = h->raw_events ? h->raw_events(&ev) : -1;
     if (n < 0) { s->raw_mode = 0; return; }
     if (!s->raw_mode) s->raw_mode = 1;
     for (int k = 0; k < n && ev; k++) {
@@ -484,6 +502,115 @@ static void audio(state *s, const gsg_host *h)
     h->audio_push(buf, GSG_AUDIO_FRAMES_PER_TICK);
 }
 
+/* ---- key-mode sweep (hardware only) ------------------------------------------------------
+ * Firmware key modes decide which codes the built-in controls send. The sweep
+ * applies each candidate mode in turn, asks the tester to use spinner, keypad
+ * and A, records what arrives, and restores the mode it found. Results go on
+ * the Key Modes page and in the report. Statistics pause while it runs, so
+ * presses made for the sweep do not count as test presses. */
+#define SWEEP_SETTLE 45            /* frames after a mode change before counting */
+#define SWEEP_WINDOW (8 * 60)      /* frames of counting per mode                */
+#define MANUAL_REVERT (20 * 60)    /* manual mode reverts unless A confirms it   */
+#define SWEEP_OTHER 6
+static const int SWEEP_MODES[] = {12, 18, 21, 25};
+#define SWEEP_N ((int)(sizeof SWEEP_MODES / sizeof SWEEP_MODES[0]))
+
+typedef struct {
+    int mode, applied, keys_nodes;
+    uint32_t spin, keypad, star_pound, buttons, other;
+    int n_other;
+    uint16_t other_type[SWEEP_OTHER], other_code[SWEEP_OTHER], other_dev[SWEEP_OTHER];
+} sweep_row;
+
+static struct {
+    int running, step, t, done;
+    sweep_row row[SWEEP_N];
+    int sel, manual_left;           /* manual mode: selected number, frames to revert */
+} SW = {0, 0, 0, 0, {{0}}, 25, 0};
+
+static int is_keypad_code(uint16_t c)
+{
+    return (c >= 71 && c <= 73) || (c >= 75 && c <= 77) || (c >= 79 && c <= 82);
+}
+
+static void sweep_note(sweep_row *row, const gsg_raw_event *e)
+{
+    if (e->type == 1 && e->value != 1) return;   /* count presses, not releases or repeats */
+    if (e->type == 2 && e->code == 0 && e->source == GSG_RAW_SRC_KEYS) { row->spin++; return; }
+    if (e->type == 1 && e->source == GSG_RAW_SRC_KEYS && is_keypad_code(e->code)) { row->keypad++; return; }
+    if (e->type == 1 && e->source == GSG_RAW_SRC_KEYS && (e->code == 10 || e->code == 11)) { row->star_pound++; return; }
+    if (e->type == 1 && ctl_for_code(e->code) >= 0) { row->buttons++; return; }
+    if (e->source == GSG_RAW_SRC_TRACKBALL) return;
+    row->other++;
+    for (int i = 0; i < row->n_other; i++)
+        if (row->other_type[i] == e->type && row->other_code[i] == e->code && row->other_dev[i] == e->device) return;
+    if (row->n_other < SWEEP_OTHER) {
+        row->other_type[row->n_other] = e->type;
+        row->other_code[row->n_other] = e->code;
+        row->other_dev[row->n_other++] = e->device;
+    }
+}
+
+static void sweep_start(const gsg_host *h)
+{
+    memset(SW.row, 0, sizeof SW.row);
+    SW.running = 1;
+    SW.step = 0;
+    SW.t = 0;
+    SW.done = 0;
+    SW.manual_left = 0;
+    h->log("Input Lab: key-mode sweep started (found mode %d)", IL.key_mode_found);
+}
+
+/* One frame of the sweep; returns 1 while it runs. */
+static int sweep_tick(const gsg_host *h)
+{
+    if (!SW.running) return 0;
+    sweep_row *row = &SW.row[SW.step];
+    if (SW.t == 0) {
+        row->mode = SWEEP_MODES[SW.step];
+        row->applied = il_write_key_mode(row->mode) && IL.key_mode == row->mode;
+    }
+    if (SW.t == SWEEP_SETTLE) {
+        row->keys_nodes = 0;
+        for (int i = 0; i < IL.nn; i++) row->keys_nodes += IL.n[i].source == GSG_RAW_SRC_KEYS;
+    }
+    if (SW.t >= SWEEP_SETTLE)
+        for (int k = 0; k < IL.nev; k++) sweep_note(row, &IL.ev[k]);
+    if (++SW.t >= SWEEP_SETTLE + SWEEP_WINDOW) {
+        h->log("Input Lab: key mode %d: spinner %u, keypad %u, */# %u, buttons %u, other %u", row->mode, row->spin,
+               row->keypad, row->star_pound, row->buttons, row->other);
+        SW.t = 0;
+        if (++SW.step >= SWEEP_N) {
+            SW.running = 0;
+            SW.done = 1;
+            if (IL.key_mode_found >= 0) il_write_key_mode(IL.key_mode_found);
+            h->log("Input Lab: key-mode sweep done; mode %d restored", IL.key_mode);
+        }
+    }
+    return 1;
+}
+
+/* Key Modes page controls (outside a sweep): L1 sweeps; Left/Right pick a
+ * mode; A applies it, and A again in that mode keeps it; B restores. */
+static void modes_controls(const gsg_host *h, const gsg_input *in)
+{
+    if (!IL.active || IL.key_mode_found < 0) return;
+    if (in->pressed & GSG_BTN_L1) { sweep_start(h); return; }
+    if (in->pressed & GSG_BTN_LEFT) SW.sel = SW.sel > 0 ? SW.sel - 1 : 63;
+    if (in->pressed & GSG_BTN_RIGHT) SW.sel = SW.sel < 63 ? SW.sel + 1 : 0;
+    if (in->pressed & GSG_BTN_A) {
+        if (SW.manual_left && IL.key_mode == SW.sel) SW.manual_left = 0;   /* A works here: keep */
+        else if (il_write_key_mode(SW.sel)) SW.manual_left = SW.sel == IL.key_mode_found ? 0 : MANUAL_REVERT;
+    }
+    if (in->pressed & GSG_BTN_B) { il_write_key_mode(IL.key_mode_found); SW.manual_left = 0; }
+}
+
+static void modes_revert_tick(void)
+{
+    if (SW.manual_left && --SW.manual_left == 0) il_write_key_mode(IL.key_mode_found);
+}
+
 /* ---- report (shared by screen and file) ----------------------------------------------- */
 typedef struct { char *p; size_t left; } sbuf;
 static void put(sbuf *b, const char *fmt, ...)
@@ -500,7 +627,8 @@ static void put(sbuf *b, const char *fmt, ...)
 
 static const char *raw_mode_name(const state *s)
 {
-    return s->raw_mode == 1 ? "hardware evdev" : s->raw_mode == 2 ? "simulated" : "not provided by host";
+    return s->raw_mode == 3 ? "direct evdev" : s->raw_mode == 1 ? "hardware evdev via host"
+         : s->raw_mode == 2 ? "simulated" : "not provided by host";
 }
 
 static const char *verdict(const state *s)
@@ -557,13 +685,33 @@ static void build_report(const state *s, const gsg_host *h, char *out, size_t si
     for (int i = 0; i < UNK_N; i++) {
         const unknown_code *c = &s->unk[i];
         if (!c->used) continue;
-        const char *dn = h->raw_device_name ? h->raw_device_name(c->device) : NULL;
+        const char *dn = dev_name(h, c->device);
         const char *cn = code_name(c->type, c->code);
         put(&b, "  dev %u '%s' %s %u %s x%u values %d..%d\n", c->device, dn ? dn : "?", type_name(c->type), c->code,
             cn ? cn : "", c->count, c->vmin, c->vmax);
         u++;
     }
     if (!u) put(&b, "  none\n");
+
+    if (IL.active) {
+        if (IL.key_mode_found < 0) put(&b, "\nKey mode: unavailable (no %s)\n", IL_KEY_MODE_PATH);
+        else put(&b, "\nKey mode: %d at start, %d now\n", IL.key_mode_found, IL.key_mode);
+        if (SW.done) {
+            put(&b, "Key mode sweep (presses counted in %d s per mode):\n", SWEEP_WINDOW / 60);
+            put(&b, "  mode applied keys-nodes spinner keypad */# buttons other\n");
+            for (int i = 0; i < SWEEP_N; i++) {
+                const sweep_row *w = &SW.row[i];
+                put(&b, "  %4d %7s %10d %7u %6u %3u %7u %5u", w->mode, w->applied ? "yes" : "NO", w->keys_nodes, w->spin,
+                    w->keypad, w->star_pound, w->buttons, w->other);
+                for (int k = 0; k < w->n_other; k++) {
+                    const char *cn = code_name(w->other_type[k], w->other_code[k]);
+                    put(&b, " %s%s:%u", k ? "" : " [", type_name(w->other_type[k]), w->other_code[k]);
+                    if (cn) put(&b, "(%s)", cn);
+                }
+                put(&b, "%s\n", w->n_other ? " ]" : "");
+            }
+        }
+    }
 
     if (brief) return;
     put(&b, "\nControl   evdev code      presses hold-max-ms hold-min-ms chatter bounce near-vol\n");
@@ -660,7 +808,7 @@ static void header(gsgfx *g, const state *s, const gsg_host *h)
     gsgfx_text(g, 250, 26, 2, C_HELD, PAGE_NAME[s->page]);
     uint32_t sec = s->frames / 60;
     gsgfx_textf(g, 640, 12, 1, C_DIM, "host %s   time %u:%02u", h->host_name, sec / 60, sec % 60);
-    gsgfx_textf(g, 640, 24, 1, s->raw_mode == 1 ? C_OK : s->raw_mode == 2 ? C_WARN : C_DIM, "raw events: %s",
+    gsgfx_textf(g, 640, 24, 1, s->raw_mode == 1 || s->raw_mode == 3 ? C_OK : s->raw_mode == 2 ? C_WARN : C_DIM, "raw events: %s",
                 raw_mode_name(s));
     const char *v = verdict(s);
     uint16_t vc = s->issues ? C_BAD : s->done_confirmed < s->total_confirmed ? C_WARN : C_OK;
@@ -874,7 +1022,7 @@ static void draw_events(gsgfx *g, const state *s, const gsg_host *h)
     for (int i = 0; i < UNK_N && y < 336; i++) {
         const unknown_code *u = &s->unk[i];
         if (!u->used) continue;
-        const char *dn = h->raw_device_name ? h->raw_device_name(u->device) : NULL;
+        const char *dn = dev_name(h, u->device);
         const char *cn = code_name(u->type, u->code);
         gsgfx_textf(g, 644, y, 1, C_PEND, "dev %u %.18s", u->device, dn ? dn : "?");
         gsgfx_textf(g, 644, y + 10, 1, C_TEXT, "  %s %u %s x%u  %d..%d", type_name(u->type), u->code, cn ? cn : "",
@@ -948,6 +1096,62 @@ static void draw_lights(gsgfx *g, const state *s, const gsg_host *h)
     if (!strcmp(h->host_name, "gsgsim")) gsgfx_text(g, 36, 524, 1, C_DIM, "gsgsim: lights glow on device skin.");
 }
 
+static void draw_modes(gsgfx *g, const gsg_host *h)
+{
+    panel(g, 20, 84, 984, 150, "FIRMWARE KEY MODE");
+    if (!IL.active || IL.key_mode_found < 0) {
+        gsgfx_text(g, 36, 106, 1, C_TEXT, IL.active ? "This unit has no key-mode control at " IL_KEY_MODE_PATH "."
+                                                    : "Key modes are a GameStation Go firmware setting.");
+        gsgfx_text(g, 36, 120, 1, C_DIM, "This page works when Input Lab runs on the device under gsgrun.");
+        (void)h;
+        return;
+    }
+    gsgfx_textf(g, 36, 106, 2, C_HELD, "MODE %d", IL.key_mode);
+    gsgfx_textf(g, 200, 110, 1, C_DIM, "found %d at start; restored on exit", IL.key_mode_found);
+    if (SW.running) {
+        const sweep_row *w = &SW.row[SW.step];
+        int left = SWEEP_SETTLE + SWEEP_WINDOW - SW.t;
+        gsgfx_textf(g, 36, 136, 2, C_WARN, "SWEEP %d/%d: MODE %d", SW.step + 1, SWEEP_N, SWEEP_MODES[SW.step]);
+        gsgfx_text(g, 36, 162, 1, C_TEXT, SW.t < SWEEP_SETTLE ? "switching mode, hands off..."
+                   : "Turn spinner both ways, press keypad 1 5 * #, press A and D-pad.");
+        gsgfx_rect(g, 36, 180, 940, 8, C_EDGE, 255);
+        gsgfx_rect(g, 36, 180, 940 * (SWEEP_SETTLE + SWEEP_WINDOW - left) / (SWEEP_SETTLE + SWEEP_WINDOW), 8, C_WARN, 255);
+        gsgfx_textf(g, 36, 198, 1, C_TEXT, "this mode so far: spinner %u  keypad %u  */# %u  buttons %u  other %u",
+                    w->spin, w->keypad, w->star_pound, w->buttons, w->other);
+    } else {
+        gsgfx_text(g, 36, 136, 1, C_TEXT, "L1: sweep modes 12, 18, 21, 25 (about 35 s, then the start mode is restored)");
+        gsgfx_textf(g, 36, 150, 1, C_TEXT, "Left/Right: pick mode %d   A: apply   A again in that mode: keep   B: restore %d",
+                    SW.sel, IL.key_mode_found);
+        if (SW.manual_left)
+            gsgfx_textf(g, 36, 168, 1, C_WARN, "mode %d reverts in %d s unless A is pressed", IL.key_mode,
+                        (SW.manual_left + 59) / 60);
+        gsgfx_text(g, 36, 186, 1, C_DIM, "A mode can silence controls, including Select+Start: manual modes revert by themselves.");
+    }
+
+    panel(g, 20, 244, 984, 320, "SWEEP RESULTS (presses and detents per mode)");
+    gsgfx_text(g, 36, 264, 1, C_DIM, "mode  applied  agpio nodes  spinner  keypad  * #  buttons  other codes");
+    int y = 280;
+    for (int i = 0; i < SWEEP_N; i++) {
+        const sweep_row *w = &SW.row[i];
+        if (!w->mode) continue;
+        uint16_t c = !w->applied ? C_BAD : w->spin && w->keypad ? C_OK : C_TEXT;
+        gsgfx_textf(g, 36, y, 1, c, "%4d  %7s  %11d  %7u  %6u  %3u  %7u  %u", w->mode, w->applied ? "yes" : "NO",
+                    w->keys_nodes, w->spin, w->keypad, w->star_pound, w->buttons, w->other);
+        int x = 520;
+        for (int k = 0; k < w->n_other && x < 960; k++) {
+            const char *cn = code_name(w->other_type[k], w->other_code[k]);
+            char buf[40];
+            snprintf(buf, sizeof buf, "%s %u%s%s", type_name(w->other_type[k]), w->other_code[k], cn ? " " : "", cn ? cn : "");
+            gsgfx_text(g, x, y, 1, C_PEND, buf);
+            x += (int)strlen(buf) * 8 + 12;
+        }
+        y += 16;
+    }
+    if (y == 280) gsgfx_text(g, 36, y, 1, C_DIM, "no sweep yet");
+    gsgfx_text(g, 36, 520, 1, C_DIM, "Green row: spinner and keypad both work in that mode. Other codes are new codes the mode");
+    gsgfx_text(g, 36, 532, 1, C_DIM, "sends; the report saves them. Send inputlab-report.txt with the owner checklist.");
+}
+
 static void draw_report(gsgfx *g, state *s, const gsg_host *h)
 {
     char text[8192];
@@ -1012,6 +1216,10 @@ static void watches(const gsg_host *h)
 static void init(const gsg_host *h, void *mem)
 {
     (void)mem;
+    for (int i = 0; i < N_DIG; i++) {
+        CTL_KIND[i] = CTL[i].kind;
+        CTL_BIT[i] = CTL[i].bit;
+    }
     watches(h);
     h->log("Input Lab: hold Select+Start to change page, hold * and # to reset");
 }
@@ -1022,10 +1230,19 @@ static void reload(const gsg_host *h, void *mem)
     watches(h);
 }
 
-static void frame(const gsg_host *h, void *mem, const gsg_input *in)
+static void frame(const gsg_host *h, void *mem, const gsg_input *host_in)
 {
     state *s = (state *)mem;
-    update(s, h, in);
+    il_direct_open(h);
+    il_direct_poll(ctl_for_code, CTL_KIND, CTL_BIT);
+    gsg_input direct;
+    const gsg_input *in = host_in;
+    if (IL.active) { direct = il_direct_input(host_in); in = &direct; }
+    if (!sweep_tick(h)) {
+        update(s, h, in);
+        if (s->page == PAGE_MODES) modes_controls(h, in);
+        modes_revert_tick();
+    }
     drive_lights(s, h, in);
     audio(s, h);
 
@@ -1037,6 +1254,7 @@ static void frame(const gsg_host *h, void *mem, const gsg_input *in)
     case PAGE_EVENTS: draw_events(&g, s, h); break;
     case PAGE_STATS: draw_stats(&g, s); break;
     case PAGE_LIGHTS: draw_lights(&g, s, h); break;
+    case PAGE_MODES: draw_modes(&g, h); break;
     default: draw_report(&g, s, h); break;
     }
     footer(&g, s);
@@ -1046,6 +1264,7 @@ static void shutdown(const gsg_host *h, void *mem)
 {
     state *s = (state *)mem;
     if (s->frames > 60) save_report(s, h);   /* keep evidence when tester exits early */
+    il_direct_close();                         /* restores the key mode it found */
 }
 
 static const gsg_cart cart = {

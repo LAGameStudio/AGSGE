@@ -11,7 +11,8 @@ struct RawInput {
     uint16_t aux = 0;           // gsg_aux bits
     int32_t trackball_dx = 0;   // accumulated since last frame
     int32_t trackball_dy = 0;
-    int32_t paddle = 0;         // absolute, clamped to int16 range on build
+    int32_t paddle = 0;         // position; wrapped (spinner) or clamped (absolute) on build
+    bool paddle_spinner = true; // GameStation Go's paddle is an endless spinner
 };
 
 class InputBuilder {
@@ -32,9 +33,11 @@ public:
         in.aux_released = (uint16_t)(~raw.aux & prev_aux_);
         in.trackball_dx = clamp16(raw.trackball_dx);
         in.trackball_dy = clamp16(raw.trackball_dy);
-        int32_t p = raw.paddle < -32768 ? -32768 : raw.paddle > 32767 ? 32767 : raw.paddle;
+        int32_t p = raw.paddle_spinner ? wrap16(raw.paddle) : clamp16(raw.paddle);
         in.paddle = (int16_t)p;
-        in.paddle_delta = clamp16(p - prev_paddle_);
+        // A spinner wraps, so take the shortest way round; an absolute paddle cannot wrap.
+        in.paddle_delta = raw.paddle_spinner ? wrap16(p - prev_paddle_) : clamp16(p - prev_paddle_);
+        in.paddle_flags = raw.paddle_spinner ? GSG_PADDLE_SPINNER : 0;
         prev_held_ = raw.held;
         prev_keys_ = raw.keys;
         prev_aux_ = raw.aux;
@@ -51,6 +54,11 @@ public:
 
 private:
     static int16_t clamp16(int32_t v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+
+public:
+    static int16_t wrap16(int32_t v) { return (int16_t)(uint16_t)(uint32_t)v; }
+
+private:
     uint32_t prev_held_ = 0;
     uint16_t prev_keys_ = 0;
     uint16_t prev_aux_ = 0;

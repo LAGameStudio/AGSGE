@@ -44,7 +44,7 @@ void usage()
         "  --screenshot FILE    with --headless: save last frame as BMP\n"
         "  --screen-only        start with bare 1024x600 view\n"
         "  --inspector          start with inspector panel open\n"
-        "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, ball=12,-4, key=5,\n"
+        "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, spin=-1, ball=12,-4, key=5,\n"
         "                       thumbl, thumbr, volup, voldown, ballleft, ballright, ballmid\n"
         "  --input F-G:SPEC     hold buttons/keys in SPEC from frame F through frame G\n"
         "  --exit-after N       quit after N machine frames\n"
@@ -86,7 +86,8 @@ void print_keys()
 }
 
 // Scripted input: "--input 120:start", "--input 300:a+left", "--input 200:paddle=9000",
-// "--input 210:ball=12,-4", "--input 400:key=5". Buttons hold for 2 frames,
+// "--input 210:ball=12,-4", "--input 400:key=5", "--input 50-250:spin=1" (spinner
+// detents per frame, negative for counter-clockwise). Buttons hold for 2 frames,
 // or for a whole range with "--input 100-160:left" (frames 100..160 inclusive).
 struct ScriptEvent {
     uint64_t frame, last;
@@ -94,7 +95,7 @@ struct ScriptEvent {
     uint16_t keys = 0;
     uint16_t aux = 0;
     bool set_paddle = false;
-    int32_t paddle = 0, dx = 0, dy = 0;
+    int32_t paddle = 0, dx = 0, dy = 0, spin = 0;
 };
 
 bool parse_script(const std::string &arg, ScriptEvent &ev)
@@ -124,6 +125,7 @@ bool parse_script(const std::string &arg, ScriptEvent &ev)
         for (int i = 0; i < GSG_AUX_COUNT; i++)
             if (tok == aux_names[i]) { ev.aux |= (uint16_t)(1u << i); ok = true; }
         if (tok.rfind("paddle=", 0) == 0) { ev.set_paddle = true; ev.paddle = atoi(tok.c_str() + 7); ok = true; }
+        if (tok.rfind("spin=", 0) == 0) { ok = sscanf(tok.c_str() + 5, "%d", &ev.spin) == 1; }
         if (tok.rfind("ball=", 0) == 0) { ok = sscanf(tok.c_str() + 5, "%d,%d", &ev.dx, &ev.dy) == 2; }
         if (tok.rfind("key=", 0) == 0) {
             char c = tok.size() > 4 ? tok[4] : 0;
@@ -142,7 +144,12 @@ bool parse_script(const std::string &arg, ScriptEvent &ev)
 void apply_script(const std::vector<ScriptEvent> &script, uint64_t frame, gsg::RawInput &raw, int32_t &paddle)
 {
     for (const ScriptEvent &ev : script) {
-        if (frame >= ev.frame && frame <= ev.last) { raw.held |= ev.buttons; raw.keys |= ev.keys; raw.aux |= ev.aux; }
+        if (frame >= ev.frame && frame <= ev.last) {
+            raw.held |= ev.buttons;
+            raw.keys |= ev.keys;
+            raw.aux |= ev.aux;
+            paddle = gsg::InputBuilder::wrap16(paddle + ev.spin * GSG_SPINNER_DETENT);
+        }
         if (frame == ev.frame) {
             if (ev.set_paddle) paddle = ev.paddle;
             raw.trackball_dx += ev.dx;
@@ -582,7 +589,7 @@ void App::handle_event(const SDL_Event &e)
         break;
     }
     case SDL_MOUSEWHEEL:
-        paddle_ += (e.wheel.y - e.wheel.x) * 1200;
+        paddle_ += (e.wheel.y - e.wheel.x) * GSG_SPINNER_DETENT;   // one notch = one detent
         break;
     case SDL_MOUSEBUTTONDOWN: {
         if (e.button.button == SDL_BUTTON_MIDDLE) {
@@ -666,8 +673,8 @@ void App::update_host_input()
     if (ks[SDL_SCANCODE_G]) aux |= GSG_AUX_THUMBR;
     if (ks[SDL_SCANCODE_MINUS]) aux |= GSG_AUX_VOL_DOWN;
     if (ks[SDL_SCANCODE_EQUALS]) aux |= GSG_AUX_VOL_UP;
-    if (ks[SDL_SCANCODE_COMMA]) paddle_ -= 700;
-    if (ks[SDL_SCANCODE_PERIOD]) paddle_ += 700;
+    if (ks[SDL_SCANCODE_COMMA]) paddle_ -= GSG_SPINNER_DETENT;   // one detent per frame, like a fast spin
+    if (ks[SDL_SCANCODE_PERIOD]) paddle_ += GSG_SPINNER_DETENT;
 
     if (pad_) {
         auto b = [&](SDL_GameControllerButton x) { return SDL_GameControllerGetButton(pad_, x) != 0; };
@@ -689,13 +696,13 @@ void App::update_host_input()
         if (SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 12000) held |= GSG_BTN_L2;
         if (SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 12000) held |= GSG_BTN_R2;
         int lx = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_LEFTX);
-        if (std::abs(lx) > 4000) paddle_ = lx;   // absolute, like a real paddle pot
+        if (std::abs(lx) > 4000) paddle_ += lx / 64;   // stick tilt sets spin speed: the Go's spinner is endless
         int rx = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_RIGHTX);
         int ry = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_RIGHTY);
         if (std::abs(rx) > 6000) raw_.trackball_dx += rx / 1500;
         if (std::abs(ry) > 6000) raw_.trackball_dy += ry / 1500;
     }
-    paddle_ = std::max(-32768, std::min(32767, paddle_));
+    paddle_ = InputBuilder::wrap16(paddle_);   // endless spinner: wrap, never stop
     if (modal()) { held = 0; keys = 0; aux = 0; }   // typing a path must not press buttons
     raw_.held = held;
     raw_.keys = keys;
@@ -1230,7 +1237,7 @@ void App::render(bool present)
     } else {
         skin_state_.held = last_in_.held | raw_.held;
         skin_state_.keys = last_in_.keys_held | raw_.keys;
-        skin_state_.paddle_angle = paddle_ / 32768.f * 2.6f;
+        skin_state_.paddle_angle = paddle_ / 32768.f * 3.14159265f;   // wraps with the spinner, no jump
         skin_state_.ball_x = ball_accum_x_;
         skin_state_.ball_y = ball_accum_y_;
         skin_state_.leds = m_->leds();
