@@ -12,8 +12,9 @@
  *
  * It also reads and writes the firmware key mode
  * (/sys/devices/platform/usb_control/key_mode). The mode decides which codes
- * the built-in controls send: mode 25 sends the spinner as REL_X, and the
- * keypad may be silent in it. The Modes page sweeps candidate modes and records
+ * the built-in controls send. Mode 12 sends keypad keys and the spinner as a
+ * wrapping ABS_Z position; mode 25 sends the spinner as REL_X and silences
+ * the keypad (verified by JD Video Game Productions on hardware). The Modes page sweeps candidate modes and records
  * what each one sends, then restores the mode it found.
  *
  * Linux and gsgrun only; elsewhere every function is a no-op and Input Lab
@@ -33,6 +34,7 @@ typedef struct {
     int fd, node;
     char name[64];
     uint8_t source;
+    int spin_abs, spin_range, spin_last;   /* ABS_Z spinner (key mode 12) */
 } il_node;
 
 typedef struct {
@@ -41,6 +43,7 @@ typedef struct {
     int nn;
     int rescan_in;                  /* frames until next scan               */
     gsg_raw_event ev[IL_MAX_EVENTS];
+    int16_t det[IL_MAX_EVENTS];     /* spinner detents each event carried   */
     int nev, dropped;
     uint32_t held;                  /* rebuilt from raw codes               */
     uint16_t keys, aux;
@@ -92,6 +95,16 @@ static void il_scan(void)
         d->node = node;
         if (ioctl(fd, EVIOCGNAME(sizeof d->name - 1), d->name) < 0) d->name[0] = 0;
         d->source = il_source_for(d->name);
+        unsigned long absbits[(ABS_CNT + 8 * sizeof(long) - 1) / (8 * sizeof(long))];
+        memset(absbits, 0, sizeof absbits);
+        struct input_absinfo zi;
+        if (d->source == GSG_RAW_SRC_KEYS && ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absbits), absbits) >= 0 &&
+            (absbits[ABS_Z / (8 * sizeof(long))] >> (ABS_Z % (8 * sizeof(long))) & 1) &&
+            ioctl(fd, EVIOCGABS(ABS_Z), &zi) == 0) {
+            d->spin_abs = 1;
+            d->spin_range = zi.maximum > zi.minimum ? zi.maximum - zi.minimum + 1 : 81;
+            d->spin_last = zi.value;
+        }
     }
 }
 
@@ -142,10 +155,20 @@ static void il_direct_close(void)
 
 static void il_set(uint32_t *word, uint32_t bit, int down) { *word = down ? *word | bit : *word & ~bit; }
 
-/* Applies one event; returns 1 if Input Lab recognises it. */
-static int il_apply(const il_node *d, const struct input_event *e, int (*ctl_of)(uint16_t), const uint8_t *kind,
-                    const uint8_t *bit)
+/* Detents between two readings of a wrapping position: the shorter way round. */
+static int il_wrap_delta(int now, int last, int range)
 {
+    int d = (now - last) % range;
+    if (d > range / 2) d -= range;
+    if (d < -range / 2) d += range;
+    return d;
+}
+
+/* Applies one event; returns 1 if Input Lab recognises it. *det gets spinner detents. */
+static int il_apply(il_node *d, const struct input_event *e, int (*ctl_of)(uint16_t), const uint8_t *kind,
+                    const uint8_t *bit, int *det)
+{
+    *det = 0;
     if (e->type == EV_KEY) {
         if (e->value == 2) return 1;   /* autorepeat of a known or unknown key: log only */
         int down = e->value != 0;
@@ -162,11 +185,18 @@ static int il_apply(const il_node *d, const struct input_event *e, int (*ctl_of)
         return 1;
     }
     if (e->type == EV_REL) {
-        if (d->source == GSG_RAW_SRC_KEYS && e->code == REL_X) {   /* spinner detents */
+        if (d->source == GSG_RAW_SRC_KEYS && e->code == REL_X) {   /* spinner detents (mode 25) */
+            *det = e->value;
             IL.paddle = (int16_t)(uint16_t)(uint32_t)(IL.paddle + e->value * GSG_SPINNER_DETENT);
             return 1;
         }
         return e->code == REL_Z || e->code == REL_RX || d->source == GSG_RAW_SRC_TRACKBALL;
+    }
+    if (e->type == EV_ABS && e->code == ABS_Z && d->spin_abs) {   /* spinner position (mode 12) */
+        *det = il_wrap_delta(e->value, d->spin_last, d->spin_range);
+        d->spin_last = e->value;
+        IL.paddle = (int16_t)(uint16_t)(uint32_t)(IL.paddle + *det * GSG_SPINNER_DETENT);
+        return 1;
     }
     if (e->type == EV_ABS && (e->code == ABS_HAT0X || e->code == ABS_HAT0Y)) {
         if (e->code == ABS_HAT0X) IL.hat_x = e->value; else IL.hat_y = e->value;
@@ -187,8 +217,10 @@ static void il_direct_poll(int (*ctl_of)(uint16_t), const uint8_t *kind, const u
         ssize_t r;
         while ((r = read(d->fd, &e, sizeof e)) == (ssize_t)sizeof e) {
             if (e.type == EV_SYN || e.type == EV_MSC) continue;
-            int known = il_apply(d, &e, ctl_of, kind, bit);
+            int det;
+            int known = il_apply(d, &e, ctl_of, kind, bit, &det);
             if (IL.nev >= IL_MAX_EVENTS) { IL.dropped++; continue; }
+            IL.det[IL.nev] = (int16_t)det;
             gsg_raw_event *o = &IL.ev[IL.nev++];
             o->time_us = (uint32_t)((uint64_t)e.time.tv_sec * 1000000u + (uint64_t)e.time.tv_usec);
             o->type = e.type;

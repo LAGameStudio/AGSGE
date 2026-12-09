@@ -150,6 +150,8 @@ typedef struct {
     uint32_t buttons, dpad_hat;
     uint16_t keypad, aux;
     int paddle_axis, abs_min, abs_max;
+    bool spinner_abs;                /* mode 12: spinner as wrapping ABS_Z position */
+    int spin_min, spin_range, spin_last;
 } dev;
 
 #define MAX_DEVS 16
@@ -220,6 +222,16 @@ static void scan_devices(void)
         }
         d.spinner_x = d.paddle_axis < 0 && test_bit(REL_X, relbits) &&
                       (built_in_keys || forced || named_paddle);
+        /* Key mode 12 reports the built-in spinner as an ABS_Z position that wraps
+         * (0..80 on the tested unit), alongside the keypad. Decode it to detents. */
+        struct input_absinfo zi;
+        if (built_in_keys && test_bit(ABS_Z, absbits) && ioctl(fd, EVIOCGABS(ABS_Z), &zi) == 0) {
+            d.spinner_abs = true;
+            d.spin_min = zi.minimum;
+            d.spin_range = zi.maximum > zi.minimum ? zi.maximum - zi.minimum + 1 : 81;
+            d.spin_last = zi.value;
+            d.roles |= ROLE_PADDLE;
+        }
         /* Keep generic wheel support on controllers, but ignore wheels on the trackball. */
         if (d.spinner_x || (!(d.roles & ROLE_TRACKBALL) && (d.roles || forced || named_paddle) &&
             (test_bit(REL_DIAL, relbits) || test_bit(REL_WHEEL, relbits) || test_bit(REL_HWHEEL, relbits))))
@@ -270,6 +282,15 @@ static void note_raw(const dev *d, const struct input_event *ev, bool mapped)
     r->flags = mapped ? GSG_RAW_MAPPED : 0;
 }
 
+/* Detents between two readings of a wrapping position: the shorter way round. */
+static int spin_abs_delta(int now, int last, int range)
+{
+    int d = (now - last) % range;
+    if (d > range / 2) d -= range;
+    if (d < -range / 2) d += range;
+    return d;
+}
+
 /* Applies one event to device state; returns true if it feeds gsg_input. */
 static bool translate_event(dev *d, const struct input_event *ev, raw_input *raw)
 {
@@ -311,7 +332,13 @@ static bool translate_event(dev *d, const struct input_event *ev, raw_input *raw
             return true;
         }
     } else if (ev->type == EV_ABS && d->roles) {
-        if (ev->code == d->paddle_axis) {
+        if (ev->code == ABS_Z && d->spinner_abs) {
+            int det = spin_abs_delta(ev->value, d->spin_last, d->spin_range);
+            d->spin_last = ev->value;
+            raw->paddle = wrap16(raw->paddle + (int64_t)det * GSG_SPINNER_DETENT);
+            raw->paddle_absolute = false;
+            return true;
+        } else if (ev->code == d->paddle_axis) {
             int64_t range = (int64_t)d->abs_max - d->abs_min;
             raw->paddle = clamp16(((int64_t)ev->value - d->abs_min) * 65535 / range - 32768);
             raw->paddle_absolute = true;

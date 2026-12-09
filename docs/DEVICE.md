@@ -41,7 +41,7 @@ Start it over SSH with `/sdcard/bin/lumen/run-lumen.sh`, or hook `run-lumen.sh` 
 
 Hold Home for one second to exit.
 
-The generated launch script selects firmware key mode 25 for the built-in spinner and restores the previous mode when it exits. Set `GSG_KEY_MODE=keep` to use the launcher's current mode, or set it to a different mode number for a custom setup.
+The generated launch script selects the firmware key mode the cart declares (`gsg:key-mode N` in its source, default 12, which sends spinner and keypad together) and restores the previous mode when it exits. Set `GSG_KEY_MODE=keep` to use the launcher's current mode, or set it to a different mode number for a custom setup.
 
 ## Probe unconfirmed controls
 
@@ -59,7 +59,7 @@ Then configure gsgrun:
 
 | Setting | How |
 |---|---|
-| Built-in spinner | Detected automatically on `agpio-keys` as `REL_X` in mode 25 |
+| Built-in spinner | Detected automatically on `agpio-keys`: a wrapping `ABS_Z` position in mode 12, `REL_X` detents in mode 25 |
 | External paddle on an absolute axis | `GSG_PADDLE_DEVICE="<device name>"` and `GSG_PADDLE_AXIS=<abs code>` in `run-<cart>.sh` |
 | External controller wheel or dial | Detected from `REL_DIAL`, `REL_WHEEL` or `REL_HWHEEL` on a recognized controller |
 | Coin button | `GSG_COIN_CODE=<key code>` |

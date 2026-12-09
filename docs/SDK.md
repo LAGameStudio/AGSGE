@@ -50,7 +50,7 @@ Buttons: `GSG_BTN_UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, 
 
 `aux_held`, `aux_pressed` and `aux_released` report thumb buttons, volume keys and trackball buttons; see [Diagnostic inputs](#diagnostic-inputs).
 
-gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in paddle is an endless spinner: read `paddle_delta` for movement, and treat `paddle` as an angle only if wrap-around suits the game. Each launcher sets the firmware key mode the game declares (`gsg:key-mode N` in its source, default 25) and restores the previous mode on exit; see [INPUT-MODES.md](INPUT-MODES.md). Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
+gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in paddle is an endless spinner: read `paddle_delta` for movement, and treat `paddle` as an angle only if wrap-around suits the game. Each launcher sets the firmware key mode the game declares (`gsg:key-mode N` in its source, default 12) and restores the previous mode on exit; see [INPUT-MODES.md](INPUT-MODES.md). Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
 
 ## Diagnostic inputs
 

@@ -9,6 +9,15 @@ A tester ran Input Lab from its generated launcher, which selects firmware key m
 1. The paddle stopped registering after a number of turns in one direction. The control is an endless rotary spinner with no stops, not a dial with a 0 to 100 range.
 2. None of the 12 keypad keys registered.
 
+## Key-mode sweep (2026-12-09)
+
+[JD Video Game Productions](https://jdvideogameproductions.ca/) ran Input Lab's Key Modes sweep on a GameStation Go:
+
+- **Mode 12** registered the spinner and all 12 keypad keys. In this mode the spinner sends `ABS_Z` positions that wrap between 0 and 80, not `REL_X`.
+- The first Key Modes page counted only `REL_X` in its spinner column, so it showed zero for mode 12. The raw log showed the movement. Input Lab now decodes both forms.
+
+AGSGE therefore defaults to mode 12. gsgrun and Input Lab turn each `ABS_Z` change into detents the shorter way round the wrap. The wrap range comes from the device's own `ABS_Z` limits (0–80, so 81 positions on the tested unit), and one step counts as one detent.
+
 ## Findings
 
 ### Spinner: an SDK bug, now fixed
@@ -32,12 +41,12 @@ The tester's result, with the spinner working and every keypad key silent in the
 
 | Claim | Status |
 |---|---|
+| Mode 12 sends spinner (`ABS_Z`, wrapping 0–80) and all 12 keypad keys | **Verified on hardware** (JD Video Game Productions, Input Lab sweep) |
 | Mode 25 sends the spinner as `REL_X` on `agpio-keys` | Verified on hardware (PR 4) |
-| The keypad is silent in mode 25 | One tester, one unit, Input Lab under gsgrun. Likely, not yet repeated |
-| Mode 12 enables spinner and keypad together | **Unconfirmed.** The source given is a Google AI-mode summary, and neither it nor the AtariAge thread it likely draws on ([Configuring the GO's unique controls][aa]) could be read from this environment |
-| What modes 18 and 21 enable | **Unconfirmed** |
+| The keypad is silent in mode 25 | Verified on hardware (same tester) |
+| What modes 18 and 21 enable | In the sweep report; not needed for the default |
 
-Input Lab's new Key Modes page measures all four on the tester's unit in about 35 seconds. Its results replace this table.
+The AtariAge thread on these controls ([Configuring the GO's unique controls][aa]) could not be read from this environment.
 
 ## Recommended design
 
@@ -56,7 +65,7 @@ The key mode belongs to the launch step, as suspected, with one correction: inst
 
 The mode is global firmware state. The frontend and every emulator core depend on it, so a mode written at install time, or a udev rule, would change other games' controls and survive until the next reboot or launch. AGSGE does this instead:
 
-- A game declares the mode it needs in its own source with a comment line, for example `/* gsg:key-mode 25 */`, or with `tools/build-device.sh --key-mode N`. Without either, the default stays 25.
+- A game declares the mode it needs in its own source with a comment line, for example `/* gsg:key-mode 12 */`, or with `tools/build-device.sh --key-mode N`. Without either, the default is 12.
 - `tools/build-device.sh` and gsgsim's Export for Go write that mode into `run-<cart>.sh`.
 - `run-<cart>.sh` sets the mode for that run only and restores the previous mode when gsgrun exits, including on Home, a crash or a signal. `GSG_KEY_MODE=N` or `GSG_KEY_MODE=keep` overrides it for one run.
 
@@ -64,14 +73,9 @@ No udev or evdev configuration is needed. gsgrun opens the evdev nodes directly 
 
 ### 3. Games that need spinner and keypad together
 
-The right fix depends on the sweep:
+Mode 12 sends both, so it is the default for every cart and no game needs to switch modes. Lumen's spinner shield and keypad novas work together in it. Runtime mode switching is not needed and was not added.
 
-- **One mode sends both** (mode 12 if the claim holds): that mode becomes the default for every cart, and nothing else changes.
-- **No mode sends both:** gsgrun gains `host->set_key_mode()`, so a game can switch modes between screens, for example keypad on a menu and spinner during play. A switch can recreate input nodes, so gsgrun rescans at once and drops input for a few frames. Switching mid-action is not practical.
-
-Lumen, the sample game, uses spinner and keypad together, so its novas are likely unusable on hardware until this is settled.
-
-## What the tester should run next
+## How the sweep was run
 
 1. Build Input Lab from this branch: `tools/build-device.sh out examples/inputlab/inputlab.c`, copy `out/` to `/sdcard/bin/inputlab/` and start `run-inputlab.sh`.
 2. Hold Select+Start five times to reach page 6, **Key Modes**.
