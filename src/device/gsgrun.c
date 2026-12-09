@@ -152,7 +152,7 @@ typedef struct {
     uint16_t keypad, aux;
     int paddle_axis, abs_min, abs_max;
     bool spinner_abs;                /* mode 12: spinner as wrapping ABS_Z position */
-    int spin_min, spin_range, spin_last;
+    int spin_range, spin_last;
 } dev;
 
 #define MAX_DEVS 16
@@ -223,13 +223,13 @@ static void scan_devices(void)
         }
         d.spinner_x = d.paddle_axis < 0 && test_bit(REL_X, relbits) &&
                       (built_in_keys || forced || named_paddle);
-        /* Key mode 12 reports the built-in spinner as an ABS_Z position that wraps
-         * (0..80 on the tested unit), alongside the keypad. Decode it to detents. */
+        /* Key mode 12 reports the built-in spinner as an ABS_Z position, alongside the
+         * keypad. It steps by 1 and wraps 80 <-> 0 (81 positions), although the kernel
+         * advertises 0..255, so the range is fixed here rather than read from absinfo. */
         struct input_absinfo zi;
         if (built_in_keys && test_bit(ABS_Z, absbits) && ioctl(fd, EVIOCGABS(ABS_Z), &zi) == 0) {
             d.spinner_abs = true;
-            d.spin_min = zi.minimum;
-            d.spin_range = zi.maximum > zi.minimum ? zi.maximum - zi.minimum + 1 : 81;
+            d.spin_range = GSG_SPINNER_ABS_POSITIONS;
             d.spin_last = zi.value;
             d.roles |= ROLE_PADDLE;
         }

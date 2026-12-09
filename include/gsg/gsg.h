@@ -131,6 +131,9 @@ enum gsg_paddle_flag {
                                       detents (key mode 25); diagnostics only   */
 };
 #define GSG_SPINNER_DETENT 512
+/* Key mode 12: the spinner's ABS_Z position wraps 80 <-> 0 (verified on hardware;
+ * the kernel advertises 0..255, which is wrong). */
+#define GSG_SPINNER_ABS_POSITIONS 81
 
 /* ---- Raw input events (diagnostics) -----------------------------------------
  * host->raw_events() hands a cart every input event the host saw since the

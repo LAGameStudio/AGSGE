@@ -173,15 +173,14 @@ struct Options {
     int key_mode = 12;   // simulated firmware key mode (docs/INPUT-MODES.md)
 };
 
-// Firmware key modes gsgsim can simulate (docs/INPUT-MODES.md). Verified on hardware:
-// 12 sends spinner (ABS_Z position) and keypad; 25 sends spinner (REL_X), keypad silent.
-// Reported by AtariAge users, not yet confirmed here: 18 and 21 keep the keypad and
-// switch the spinner off.
+// Firmware key modes gsgsim simulates (docs/INPUT-MODES.md), all verified on hardware:
+// 12 sends spinner (ABS_Z position) and keypad; 18 and 21 send the keypad, no spinner;
+// 25 sends spinner (REL_X), keypad silent.
 struct KeyModeInfo { int mode; const char *label, *hint; };
 const KeyModeInfo kKeyModes[] = {
     {12, "Mode 12", "spinner + keypad"},
-    {18, "Mode 18", "keypad, no spinner (reported)"},
-    {21, "Mode 21", "keypad, no spinner (reported)"},
+    {18, "Mode 18", "keypad, no spinner"},
+    {21, "Mode 21", "keypad, no spinner"},
     {25, "Mode 25", "spinner, no keypad"},
 };
 
@@ -931,7 +930,7 @@ void App::menu_choose(int id)
             status(opt_.key_mode == 12   ? "input mode 12: spinner reports ABS_Z positions, keypad works"
                    : opt_.key_mode == 25 ? "input mode 25: spinner reports REL_X detents, keypad silent"
                                          : "input mode " + std::to_string(opt_.key_mode) +
-                                               ": keypad works, spinner off (AtariAge reports, not yet verified)",
+                                               ": keypad works, spinner off",
                    5000);
         }
         break;

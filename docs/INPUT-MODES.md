@@ -11,12 +11,20 @@ A tester ran Input Lab from its generated launcher, which selects firmware key m
 
 ## Key-mode sweep (2026-12-09)
 
-[JD Video Game Productions](https://jdvideogameproductions.ca/) ran Input Lab's Key Modes sweep on a GameStation Go:
+[JD Video Game Productions](https://jdvideogameproductions.ca/) ran Input Lab's Key Modes sweep on a GameStation Go (system firmware V1.20, community SD package 2.9.0, AGSGE `c2c42fc`). Every mode applied.
 
-- **Mode 12** registered the spinner and all 12 keypad keys. In this mode the spinner sends `ABS_Z` positions that wrap between 0 and 80, not `REL_X`.
-- The first Key Modes page counted only `REL_X` in its spinner column, so it showed zero for mode 12. The raw log showed the movement. Input Lab now decodes both forms.
+| Mode | Spinner | Keypad 0–9 | \* and # | Notes |
+|---|---|---|---|---|
+| 12 | 229 `ABS_Z` readings | 6 presses | 2 | Spinner sent as a position, so the first sweep counted it under "other" |
+| 18 | none | 2 presses | 2 | The frontend's own mode on this unit |
+| 21 | none | 2 presses | 2 | Same as 18 |
+| 25 | 212 `REL_X` detents | none | none | |
 
-AGSGE therefore defaults to mode 12. gsgrun and Input Lab turn each `ABS_Z` change into detents the shorter way round the wrap. The wrap range comes from the device's own `ABS_Z` limits (0–80, so 81 positions on the tested unit), and one step counts as one detent.
+A focused mode 12 capture recorded 1,394 `ABS_Z` samples on `agpio-keys` (`event1`). Every step was +1 or −1. The value wrapped 80 → 0 eleven times and 0 → 80 twelve times, so the spinner has 81 positions per lap. The kernel advertises the axis as 0–255, which is wrong, so AGSGE fixes the lap at 81 (`GSG_SPINNER_ABS_POSITIONS`) instead of reading it from the device. The keypad sent `KEY_KP0`–`KEY_KP9`, `KEY_9` for \* and `KEY_0` for #, exactly the codes gsgrun maps.
+
+AGSGE therefore defaults to mode 12. gsgrun and Input Lab turn each `ABS_Z` change into detents the shorter way round the lap. Whether one step equals one felt click is not yet measured.
+
+The sweep's report also flagged L1 as held. L1 started the sweep, and its release arrived while statistics were paused. Input Lab now closes such a hold when it resumes.
 
 ## Findings
 
@@ -44,7 +52,7 @@ The tester's result, with the spinner working and every keypad key silent in the
 | Mode 12 sends spinner (`ABS_Z`, wrapping 0–80) and all 12 keypad keys | **Verified on hardware** (JD Video Game Productions, Input Lab sweep) |
 | Mode 25 sends the spinner as `REL_X` on `agpio-keys` | Verified on hardware (PR 4) |
 | The keypad is silent in mode 25 | Verified on hardware (same tester) |
-| Modes 18 and 21 keep the keypad and switch the spinner off | Reported by AtariAge users ([analogue games and setting tweaks][aa18], [Gemstone Warrior thread][aa21]); stock and custom launch scripts use 18 for keypad systems such as Intellivision, 5200, 7800, ColecoVision and Atari 800, and 21 for TI-99/4A and keypad MAME games. Not yet checked against the sweep report |
+| Modes 18 and 21 keep the keypad and switch the spinner off | **Verified on hardware** (same sweep). AtariAge users report the same ([analogue games and setting tweaks][aa18], [Gemstone Warrior thread][aa21]); launch scripts use 18 for keypad systems such as Intellivision, 5200, 7800, ColecoVision and Atari 800, and 21 for TI-99/4A and keypad MAME games |
 
 The AtariAge thread on these controls ([Configuring the GO's unique controls][aa]) could not be read from this environment.
 
@@ -83,7 +91,7 @@ gsgsim simulates the verified modes, so a game can be checked against each befor
 |---|---|
 | 12 (default) | Keypad works; raw events report the spinner as an `ABS_Z` position wrapping 0–80 |
 | 25 | Keypad silent; raw events report the spinner as `REL_X` detents |
-| 18, 21 | Keypad works; spinner switched off (as reported, marked "reported" in the menu) |
+| 18, 21 | Keypad works; spinner switched off |
 
 `gsg_input` reports the mode's spinner form in `paddle_flags` (`GSG_PADDLE_POSITION` for `ABS_Z`), so recordings replay exactly.
 

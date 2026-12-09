@@ -353,7 +353,7 @@ static void process_raw(state *s, const gsg_host *h)
             note_detents(s, e->value, e->time_us);
         } else if (e->type == 3 && e->code == 2 && e->source == GSG_RAW_SRC_KEYS && (e->flags & GSG_RAW_MAPPED)) {
             /* Key mode 12: ABS_Z position wrapping 0..80; detents the shorter way round. */
-            if (s->abs_z_seen) note_detents(s, il_wrap_delta(e->value, s->abs_z_last, 81), e->time_us);
+            if (s->abs_z_seen) note_detents(s, il_wrap_delta(e->value, s->abs_z_last, GSG_SPINNER_ABS_POSITIONS), e->time_us);
             s->abs_z_last = e->value;
             s->abs_z_seen = 1;
         }
@@ -376,6 +376,9 @@ static void update(state *s, const gsg_host *h, const gsg_input *raw_in)
 
     if (in.aux_held & (GSG_AUX_VOL_DOWN | GSG_AUX_VOL_UP)) s->vol_last = (int32_t)s->frames;
     for (int i = 0; i < N_DIG; i++) {
+        /* A release that happened while statistics were paused (key-mode sweep) has no
+         * edge: close the hold now instead of reporting the control as stuck. */
+        if (s->st[i].down && !is_on(&in, i, 0) && !is_on(&in, i, 2)) note_release(s, i);
         if (is_on(&in, i, 1)) note_press(s, i);
         if (is_on(&in, i, 2)) note_release(s, i);
         dstat *d = &s->st[i];
@@ -1150,7 +1153,7 @@ static void draw_modes(gsgfx *g, const gsg_host *h)
         uint16_t c = !w->applied ? C_BAD : w->spin && w->keypad ? C_OK : C_TEXT;
         gsgfx_textf(g, 36, y, 1, c, "%4d  %7s  %11d  %7u  %6u  %3u  %7u  %u", w->mode, w->applied ? "yes" : "NO",
                     w->keys_nodes, w->spin, w->keypad, w->star_pound, w->buttons, w->other);
-        int x = 520;
+        int x = 600;   /* after the 'other' count, which can reach 4 digits */
         for (int k = 0; k < w->n_other && x < 960; k++) {
             const char *cn = code_name(w->other_type[k], w->other_code[k]);
             char buf[40];

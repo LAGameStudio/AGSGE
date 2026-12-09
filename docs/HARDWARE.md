@@ -42,12 +42,12 @@ Research date: 8 December 2026.
 | Select | `agpio-keys` | `BTN_MODE` (316) | Verified |
 | Start | `agpio-keys` | `BTN_TR` (311) | Verified |
 | Home | `agpio-keys` | `KEY_HOME` | Verified |
-| Keypad 0–9 | `agpio-keys` | `KEY_KP0`–`KEY_KP9` | Verified on hardware in key mode 12; silent in mode 25 ([INPUT-MODES.md](INPUT-MODES.md)) |
-| Keypad \* / # | `agpio-keys` | `KEY_9` / `KEY_0` (quirk) | Same as keypad 0–9 |
+| Keypad 0–9 | `agpio-keys` | `KEY_KP0`–`KEY_KP9` | Verified on hardware in key modes 12, 18 and 21; silent in mode 25 ([INPUT-MODES.md](INPUT-MODES.md)) |
+| Keypad \* / # | `agpio-keys` | `KEY_9` / `KEY_0` (quirk) | Verified on hardware, same modes as keypad 0–9 |
 | Trackball | USB "XC Track Ball" (ff11:fe01), mouse-class | `REL_Z`, `REL_RX` | Verified [jtek] |
 | Wireless trackball | LiteStar PC-GamePad receiver | `REL_Z`, `REL_RX` on the relative-motion interface | Verified [jtek] |
 | Volume rocker | `zadc-keys` | `KEY_VOLUMEDOWN` (114) / `KEY_VOLUMEUP` (115) | Verified |
-| Spinner (SDK paddle) | `agpio-keys` | Mode 12: `ABS_Z` position wrapping 0–80. Mode 25: signed `REL_X` detents. Endless, no stops | Verified on hardware |
+| Spinner (SDK paddle) | `agpio-keys` | Mode 12: `ABS_Z` position, steps of ±1, wrapping 80 ↔ 0 (kernel wrongly advertises 0–255). Mode 25: signed `REL_X` detents. Modes 18 and 21: silent. Endless, no stops | Verified on hardware |
 | Coin / credit button | unknown | unknown | **Unconfirmed** |
 | Thumb L / Thumb R | `agpio-keys` | `BTN_THUMBL` (317) / `BTN_THUMBR` (318) | **Unconfirmed**: in [jtek]'s button map as "left/right stick" with no named physical control |
 | Trackball buttons | trackball device | `BTN_LEFT` (272), `BTN_RIGHT` (273), `BTN_MIDDLE` (274) | **Unconfirmed**: [jtek] handles them for menus; physical buttons unnamed |

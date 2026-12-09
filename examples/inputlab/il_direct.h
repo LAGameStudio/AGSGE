@@ -112,7 +112,7 @@ static void il_scan(void)
             (absbits[ABS_Z / (8 * sizeof(long))] >> (ABS_Z % (8 * sizeof(long))) & 1) &&
             ioctl(fd, EVIOCGABS(ABS_Z), &zi) == 0) {
             d->spin_abs = 1;
-            d->spin_range = zi.maximum > zi.minimum ? zi.maximum - zi.minimum + 1 : 81;
+            d->spin_range = GSG_SPINNER_ABS_POSITIONS;   /* wraps 80 <-> 0; absinfo says 0..255 */
             d->spin_last = zi.value;
         }
     }

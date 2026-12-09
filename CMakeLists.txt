@@ -128,6 +128,10 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   set_tests_properties(export_plan PROPERTIES
     PASS_REGULAR_EXPRESSION "\n  [^\n]*examples[/\\\\]lumen[/\\\\]lumen\\.c\n.*\noutput "
     FAIL_REGULAR_EXPRESSION "gsgsim:|does not exist|No source")
+  # Real mode 12 capture: every decoded spinner step must be one detent.
+  add_executable(spinner_abs_decode tests/spinner_abs_decode.c)
+  target_include_directories(spinner_abs_decode PRIVATE include)
+  add_test(NAME spinner_abs_decode COMMAND spinner_abs_decode ${CMAKE_SOURCE_DIR}/tests/data/mode12-spinner-abs-z.txt)
   foreach(_mode 12 18 21 25)
     add_test(NAME spinner_endless_mode${_mode} COMMAND ${CMAKE_COMMAND}
              -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:inputlab> -DOUT=${_t} -DMODE=${_mode}

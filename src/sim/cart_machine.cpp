@@ -309,7 +309,7 @@ private:
             int32_t det = (in.paddle_delta + (in.paddle_delta > 0 ? 256 : -256)) / 512;
             if (!det) det = in.paddle_delta > 0 ? 1 : -1;
             if (in.paddle_flags & GSG_PADDLE_POSITION) {
-                spin_abs_ = ((spin_abs_ + det) % 81 + 81) % 81;
+                spin_abs_ = ((spin_abs_ + det) % GSG_SPINNER_ABS_POSITIONS + GSG_SPINNER_ABS_POSITIONS) % GSG_SPINNER_ABS_POSITIONS;
                 push(SIM_KEYS, 3, 2 /* ABS_Z */, spin_abs_);
             } else {
                 push(SIM_KEYS, 2, 0 /* REL_X */, det);
