@@ -64,7 +64,7 @@ set(GSG_COMMON_SRC src/common/platform.cpp)
 if(GSG_BUILD_SIM)
   add_executable(gsgsim
     src/sim/main.cpp src/sim/cart_machine.cpp src/sim/retro_machine.cpp
-    src/sim/draw.cpp src/sim/skin.cpp src/sim/menu.cpp src/sim/desktop.cpp src/sim/go_export.cpp
+    src/sim/draw.cpp src/sim/skin.cpp src/sim/leds.cpp src/sim/menu.cpp src/sim/desktop.cpp src/sim/go_export.cpp
     ${GSG_COMMON_SRC})
   target_include_directories(gsgsim PRIVATE include third_party/libretro)
   find_package(Threads REQUIRED)
@@ -140,4 +140,7 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   add_test(NAME lumen_aim COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/lumen_aim.cmake)
+  add_test(NAME lights_go COMMAND ${CMAKE_COMMAND}
+           -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
+           -P ${CMAKE_SOURCE_DIR}/tests/lights_go.cmake)
 endif()

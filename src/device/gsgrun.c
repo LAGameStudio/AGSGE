@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "gsg/gsg.h"
+#include "../common/ledmap.h"
 
 #define BITS_PER_LONG (sizeof(long) * 8)
 #define NBITS(x) ((((x)-1) / BITS_PER_LONG) + 1)
@@ -414,7 +415,7 @@ static void poll_devices(raw_input *raw)
 
 /* ---- LEDs: logical id -> /sys/class/leds/<name>/brightness ---------------- */
 #define MAX_LED_PATHS 4
-static const char trackball_led[] = "/sys/class/leds/key_led13/brightness";
+static const char trackball_led[] = "/sys/class/leds/" GSG_LEDMAP_TRACKBALL_SYSFS "/brightness";
 static char g_led_paths[GSG_LED_COUNT][MAX_LED_PATHS][160];
 static int g_led_npaths[GSG_LED_COUNT];
 static int g_led_cur[GSG_LED_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1};
@@ -447,23 +448,23 @@ static void enable_trackball_power(void)
     bool valid = fscanf(f, "%d", &brightness) == 1 && brightness >= 0 && brightness <= 255;
     fclose(f);
     if (!valid || atexit(restore_trackball_power) != 0) return;
-    if (brightness != 0 || write_brightness(trackball_led, 60))
+    if (brightness != 0 || write_brightness(trackball_led, GSG_LEDMAP_TRACKBALL_BOOT))
         saved_trackball_brightness = brightness;
 }
 
+static char g_led_sysfs[GSG_LED_COUNT][MAX_LED_PATHS][64];
+
 static void leds_load(const char *path)
 {
-    static const char *names[GSG_LED_COUNT] = {"dpad", "abxy", "shoulders", "keypad", "trackball", "paddle",
-                                               "start_select", "coin"};
     FILE *f = fopen(path, "r");
     if (!f) return;
-    char line[256], a[64], b[128];
-    while (fgets(line, sizeof line, f)) {
-        if (line[0] == '#' || sscanf(line, "%63s %127s", a, b) != 2) continue;
-        for (int i = 0; i < GSG_LED_COUNT; i++)
-            if (strcmp(a, names[i]) == 0 && g_led_npaths[i] < MAX_LED_PATHS)
-                snprintf(g_led_paths[i][g_led_npaths[i]++], 160, "/sys/class/leds/%s/brightness", b);
-    }
+    char line[256], name[64];
+    int id;
+    while (fgets(line, sizeof line, f))
+        if (gsg_ledmap_parse_line(line, &id, name, sizeof name) && g_led_npaths[id] < MAX_LED_PATHS) {
+            snprintf(g_led_sysfs[id][g_led_npaths[id]], 64, "%s", name);
+            snprintf(g_led_paths[id][g_led_npaths[id]++], 160, "/sys/class/leds/%s/brightness", name);
+        }
     fclose(f);
 }
 
@@ -471,13 +472,9 @@ static void cb_led(int led, uint8_t v)
 {
     if (led < 0 || led >= GSG_LED_COUNT || g_led_cur[led] == v) return;
     g_led_cur[led] = v;
-    for (int i = 0; i < g_led_npaths[led]; i++) {
-        const char *path = g_led_paths[led][i];
-        unsigned value = v;
-        if (!value && saved_trackball_brightness >= 0 && strcmp(path, trackball_led) == 0)
-            value = 1;  /* dim the ring without disconnecting the trackball */
-        write_brightness(path, value);
-    }
+    for (int i = 0; i < g_led_npaths[led]; i++)
+        write_brightness(g_led_paths[led][i],
+                         gsg_ledmap_write_value(g_led_sysfs[led][i], v, saved_trackball_brightness >= 0));
 }
 
 /* ---- host callbacks ------------------------------------------------------ */

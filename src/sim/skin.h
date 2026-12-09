@@ -14,7 +14,9 @@ struct SkinState {
     uint16_t keys = 0;
     float paddle_angle = 0.f;     // radians, for knob indicator
     float ball_x = 0.f, ball_y = 0.f;   // accumulated rotation for texture
-    const uint8_t *leds = nullptr;
+    const uint8_t *leds = nullptr;   // GSG_LED_COUNT levels the skin lights up
+    const char *lights_caption = nullptr;
+    bool lights_go = false;          // leds come from the Go view (gsg-leds.txt)
     bool mouse_captured = false;
     int volume = 7;               // 0..10
 };

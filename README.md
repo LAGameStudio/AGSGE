@@ -137,6 +137,7 @@ Every control on the skin also responds to a click, so a laptop without a numpad
 | F11 | Fullscreen |
 | F12 | Screenshot of game screen |
 | Tab | Switch between device skin and bare screen |
+| L | Switch skin lights between cart view and Go view (routed through `gsg-leds.txt`, as on device) |
 
 ![Inspector panel beside device skin](docs/img/gsgsim-inspector.png)
 
@@ -211,7 +212,7 @@ GameStation Go stands apart because of its controls. Games that use them well fe
 | Trackball | `in->trackball_dx`, `in->trackball_dy` | Counts since last frame. Add them to a cursor or aim point; multiply by a sensitivity setting your player can adjust. |
 | Keypad | `in->keys_pressed & GSG_KEY(n)`, `GSG_KEY_STAR`, `GSG_KEY_POUND` | Twelve direct-access keys. Use them for menus, weapon slots, or a 3×3 map of screen regions as Lumen does. |
 | D-pad, ABXY, shoulders | `in->held`, `in->pressed`, `in->released` with `GSG_BTN_*` | Use `pressed` for single actions such as fire or jump, and `held` for movement. |
-| SmartGlow lights | `host->led_set(GSG_LED_KEYPAD, 255)` | Light only controls a screen uses. Dim everything else, so players see at a glance what to touch. |
+| SmartGlow lights | `host->led_set(GSG_LED_KEYPAD, 255)` | Light only controls a screen uses. Dim everything else, so players see at a glance what to touch. Press **L** in gsgsim to preview them as the Go lights them through `gsg-leds.txt`. |
 
 The built-in spinner sends relative detents and never runs out of travel. Spinner and keypad may need different firmware key modes; see [docs/INPUT-MODES.md](docs/INPUT-MODES.md). Lumen also turns its shield with the D-pad and shoulders. Coin support is still unconfirmed.
 
