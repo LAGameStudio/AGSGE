@@ -22,6 +22,7 @@
 #include "menu.h"
 #include "replay.h"
 #include "skin.h"
+#include "throttle.h"
 
 using namespace gsg;
 
@@ -51,6 +52,9 @@ void usage()
         "                       would light through gsg-leds.txt (go); L toggles while running\n"
         "  --leds FILE          gsg-leds.txt for the Go view (default: beside cart, then\n"
         "                       DATA/go/<cart>/, then the SDK's tools/)\n"
+        "  --throttle ID        pace frames at GameStation Go speed: go (default), worst, a profile\n"
+        "                       from gsg-perf.txt, or off for desktop speed\n"
+        "  --perf FILE          gsg-perf.txt throttle profiles (default: beside cart, then the SDK's tools/)\n"
         "  --input F:SPEC       scripted input at frame F: start, a+left, paddle=9000, spin=-1, ball=12,-4, key=5,\n"
         "                       thumbl, thumbr, volup, voldown, ballleft, ballright, ballmid\n"
         "  --input F-G:SPEC     hold buttons/keys in SPEC from frame F through frame G\n"
@@ -181,6 +185,8 @@ struct Options {
     bool export_go = false, export_plan = false;
     std::string export_to;
     int key_mode = 12;   // simulated firmware key mode (docs/INPUT-MODES.md)
+    std::string throttle;   // profile id, "off", or empty for gsg-perf.txt's default
+    std::string perf;       // explicit gsg-perf.txt
 };
 
 // Firmware key modes gsgsim simulates (docs/INPUT-MODES.md), all verified on hardware:
@@ -246,6 +252,8 @@ bool parse_args(int argc, char **argv, Options &o)
         else if (a == "--ui-shot") { if (!next(o.ui_shot)) return false; }
         else if (a == "--inspector") o.inspector = true;
         else if (a == "--leds") { if (!next(o.leds)) return false; }
+        else if (a == "--throttle") { if (!next(o.throttle)) return false; }
+        else if (a == "--perf") { if (!next(o.perf)) return false; }
         else if (a == "--lights") {
             std::string v;
             if (!next(v)) return false;
@@ -312,6 +320,12 @@ int run_headless(Options &o)
     int32_t paddle = 0, last_paddle = 0;
     std::vector<int16_t> audio;
     size_t audio_samples = 0;
+    Throttle throttle;
+    if (o.throttle != "off") {
+        throttle.locate(o.perf, o.core.empty() ? o.content : "");
+        std::string id = o.throttle.empty() ? throttle.default_id() : o.throttle;
+        if (!throttle.select(id)) { fprintf(stderr, "gsgsim: no throttle profile '%s'\n", id.c_str()); return 2; }
+    }
     for (long i = 0; i < o.headless; i++) {
         raw = RawInput();
         apply_script(o.script, m->frame_count, raw, paddle);
@@ -319,12 +333,22 @@ int run_headless(Options &o)
         gsg_input in = replay && (size_t)i < rec.inputs.size() ? rec.inputs[i] : ib.build(raw, m->frame_count);
         last_paddle = in.paddle;
         if (!o.record.empty()) out.inputs.push_back(in);
+        double t0 = Throttle::clock();
         m->run_frame(in);
+        throttle.frame(Throttle::clock() - t0, m->fps());
         audio.clear();
         m->drain_audio(audio);
         audio_samples += audio.size() / 2;
     }
     printf("gsgsim: ran %ld frames of %s (%zu audio frames)\n", o.headless, m->title().c_str(), audio_samples);
+    if (const PerfProfile *p = throttle.active()) {
+        printf("gsgsim: Go speed [%s] %s (%s) from %s, this desktop is x%.1f a Go\n", p->id.c_str(), p->label.c_str(),
+               p->source.c_str(), throttle.path().empty() ? "built-in profiles" : throttle.path().c_str(), throttle.scale());
+        for (const std::string &w : throttle.warnings()) printf("  warning %s\n", w.c_str());
+        printf("gsgsim: Go frame time est. avg %.2f ms, peak %.2f ms, budget %.2f ms; %llu of %llu frames over budget\n",
+               throttle.total_avg_us() / 1000, throttle.total_peak_us() / 1000, throttle.budget_us(m->fps()) / 1000,
+               (unsigned long long)throttle.total_slow(), (unsigned long long)throttle.total_frames());
+    }
     if (!o.record.empty()) {
         if (!out.save(o.record)) { fprintf(stderr, "gsgsim: cannot write %s\n", o.record.c_str()); return 1; }
         printf("gsgsim: recorded %zu frames to %s\n", out.inputs.size(), o.record.c_str());
@@ -401,7 +425,8 @@ private:
     }
 
     // Right-click menu
-    enum MenuId { kLoadFrom = 1, kDiagnostic, kLumen, kExport, kOpenExport, kReset, kKeyModeBase = 100 };
+    enum MenuId { kLoadFrom = 1, kDiagnostic, kLumen, kExport, kOpenExport, kReset, kKeyModeBase = 100,
+                  kSpeedOff = 199, kSpeedBase = 200 };
     bool modal() const { return menu_.is_open() || prompt_.is_open() || notice_.is_open(); }
     void open_menu(float x, float y);
     void menu_choose(int id);
@@ -432,6 +457,13 @@ private:
     std::string lights_caption_;
     uint32_t leds_poll_at_ = 0;
     void locate_leds() { leds_.locate(opt_.leds, opt_.core.empty() ? opt_.content : "", opt_.data_dir); }
+
+    // Go speed (throttle.h)
+    Throttle throttle_;
+    double frame_periods_ = 1;      // device frame periods the last machine frame occupied
+    uint32_t slow_notice_at_ = 0;
+    void locate_throttle();
+    void note_slow_frames();
 
     // Input
     InputBuilder ib_;
@@ -794,7 +826,10 @@ void App::update_host_input()
 
 void App::step_once(const gsg_input &in, bool keep_audio)
 {
+    double t0 = Throttle::clock();
     m_->run_frame(in);
+    double host_us = Throttle::clock() - t0;
+    if (keep_audio) frame_periods_ = throttle_.frame(host_us, m_->fps());   // rewind replays don't count
     std::vector<int16_t> a;
     m_->drain_audio(a);
     if (keep_audio && audio_ && !a.empty()) {
@@ -950,6 +985,26 @@ void App::open_menu(float x, float y)
         modes.sub.push_back(it);
     }
     items.push_back(modes);
+    MenuItem speed;
+    speed.label = "Go Speed";
+    const PerfProfile *ap = throttle_.active();
+    speed.hint = ap ? (ap->measured() ? "measured" : "estimate") : "off";
+    for (size_t i = 0; i < throttle_.profiles().size() && i < 50; i++) {
+        const PerfProfile &p = throttle_.profiles()[i];
+        MenuItem it;
+        it.id = kSpeedBase + (int)i;
+        it.label = p.label.substr(0, 28);
+        it.hint = p.source;
+        it.checked = ap == &p;
+        speed.sub.push_back(it);
+    }
+    MenuItem off;
+    off.id = kSpeedOff;
+    off.label = "Off";
+    off.hint = "desktop speed";
+    off.checked = !ap;
+    speed.sub.push_back(off);
+    items.push_back(speed);
     item(kReset, "Reset", "F10", true);
 
     int lw, lh;
@@ -968,8 +1023,19 @@ void App::menu_choose(int id)
         if (!open_folder(last_export_dir_)) status("open " + last_export_dir_ + " in your file manager", 5000);
         break;
     case kReset: m_->reset(); rewind_.clear(); rewind_bytes_ = 0; status("reset"); break;
+    case kSpeedOff:
+        throttle_.select("off");
+        status("Go speed off: frames run at desktop speed", 4000);
+        break;
     default:
-        if (id > kKeyModeBase && key_mode_known(id - kKeyModeBase)) {
+        if (id >= kSpeedBase && id - kSpeedBase < (int)throttle_.profiles().size()) {
+            const PerfProfile &p = throttle_.profiles()[id - kSpeedBase];
+            throttle_.select(p.id);
+            char buf[200];
+            snprintf(buf, sizeof buf, "Go speed: %s (%s), this desktop runs x%.1f faster", p.label.c_str(),
+                     p.source.c_str(), throttle_.scale());
+            status(buf, 5000);
+        } else if (id > kKeyModeBase && key_mode_known(id - kKeyModeBase)) {
             opt_.key_mode = id - kKeyModeBase;
             status(opt_.key_mode == 12   ? "input mode 12: spinner reports ABS_Z positions, keypad works"
                    : opt_.key_mode == 25 ? "input mode 25: spinner reports REL_X detents, keypad silent"
@@ -1014,6 +1080,7 @@ bool App::load_path(const std::string &path)
     opt_.content = path;
     opt_.core.clear();
     locate_leds();
+    locate_throttle();
     rewind_.clear();
     rewind_bytes_ = 0;
     mem_prev_.clear();
@@ -1024,6 +1091,36 @@ bool App::load_path(const std::string &path)
     SDL_SetWindowTitle(win_, ("gsgsim - " + m_->title()).c_str());
     status("loaded " + base_name(path));
     return true;
+}
+
+void App::locate_throttle()
+{
+    bool first = throttle_.profiles().empty();
+    std::string keep = throttle_.selected_id();
+    throttle_.locate(opt_.perf, opt_.core.empty() ? opt_.content : "");
+    std::string want = !first ? keep : opt_.throttle.empty() ? throttle_.default_id() : opt_.throttle;
+    if (!throttle_.select(want)) {
+        if (first) global_log().add(0, 1, "no Go speed profile '" + want + "'; using " + throttle_.default_id());
+        throttle_.select(throttle_.default_id());
+    }
+    for (const std::string &w : throttle_.warnings()) global_log().add(m_->frame_count, 1, "gsg-perf.txt " + w);
+    if (first && throttle_.active()) {
+        char buf[200];
+        snprintf(buf, sizeof buf, "Go speed %s (%s): this desktop is x%.1f a Go; right-click > Go Speed to change",
+                 throttle_.active()->label.c_str(), throttle_.active()->source.c_str(), throttle_.scale());
+        global_log().add(0, 0, buf);
+    }
+}
+
+// Tell the developer once in a while when the cart is too heavy for the device.
+void App::note_slow_frames()
+{
+    if (!throttle_.active() || throttle_.slow_percent() == 0 || SDL_GetTicks() - slow_notice_at_ < 8000) return;
+    slow_notice_at_ = SDL_GetTicks();
+    char buf[200];
+    snprintf(buf, sizeof buf, "too heavy for a Go: peak %.1f ms per frame vs %.1f ms budget, a Go shows %.0f fps",
+             throttle_.peak_device_us() / 1000, throttle_.budget_us(m_->fps()) / 1000, throttle_.device_fps());
+    status(buf, 5000, 1);
 }
 
 void App::error_box(const std::string &title, const std::string &text)
@@ -1283,6 +1380,25 @@ void App::draw_inspector(float x, float y, float w, float h)
     snprintf(buf, sizeof buf, "speed %s  rewind %zu f / %zu KB%s", slow_ ? ("1/" + std::to_string(1 << slow_)).c_str() : "1x",
              rewind_.size(), rewind_bytes_ / 1024, recording_ ? "  REC" : "");
     line(buf, recording_ ? rgba(0xFF5A5A) : dim);
+    if (const PerfProfile *p = throttle_.active()) {
+        double budget = throttle_.budget_us(m_->fps());
+        snprintf(buf, sizeof buf, "GO SPEED %s %s  x%.1f  %.0f fps", p->id.substr(0, 12).c_str(),
+                 p->measured() ? "measured" : "estimate", throttle_.scale(), throttle_.device_fps());
+        line(buf, accent);
+        snprintf(buf, sizeof buf, "est %.1f avg %.1f peak / %.1f ms  %d%% late", throttle_.avg_device_us() / 1000,
+                 throttle_.peak_device_us() / 1000, budget / 1000, throttle_.slow_percent());
+        line(buf, throttle_.slow_percent() ? warn : dim);
+        // Budget bar: average fill, peak tick; red past the device's frame budget.
+        float bw = 520, frac = (float)std::min(1.5, throttle_.avg_device_us() / budget) / 1.5f;
+        float pk = (float)std::min(1.5, throttle_.peak_device_us() / budget) / 1.5f;
+        d.rect(cx, cy, bw, 6, rgba(0x262A33));
+        d.rect(cx, cy, bw * frac, 6, throttle_.peak_device_us() > budget ? rgba(0xFF5A5A) : rgba(0x38D6FF));
+        d.rect(cx + bw * pk - 1, cy - 2, 2, 10, rgba(0xE8ECF4));
+        d.rect(cx + bw / 1.5f, cy - 3, 1, 12, warn);   // 100% of budget
+        cy += 12;
+    } else {
+        line("GO SPEED off: desktop speed, not device speed", warn);
+    }
     cy += 6;
 
     // Input
@@ -1450,6 +1566,7 @@ int App::run()
     screen_only_ = opt_.screen_only;
     lights_go_ = opt_.lights_go;
     locate_leds();
+    locate_throttle();
     open_audio();
     if (!opt_.replay.empty()) start_replay(opt_.replay);
     if (!opt_.record.empty()) toggle_record();
@@ -1470,6 +1587,7 @@ int App::run()
         if (SDL_GetTicks() - reload_check > 400) {
             reload_check = SDL_GetTicks();
             if (m_->poll_reload()) status("hot reload: " + base_name(opt_.content));
+            if (throttle_.poll()) status("Go speed profiles reloaded: " + base_name(throttle_.path()));
         }
 
         uint64_t now = SDL_GetPerformanceCounter();
@@ -1497,11 +1615,16 @@ int App::run()
             acc += dt * speed;
             while (acc >= frame_dt && ran < (fast ? 8 : 4) && !paused_) {
                 acc -= frame_dt;
+                frame_periods_ = 1;
                 uint64_t t0 = SDL_GetPerformanceCounter();
                 tick_machine(false);
                 frame_ms_ = frame_ms_ * 0.9 + 0.1 * (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / freq;
+                // Go speed: a frame too heavy for the device holds the screen for
+                // the refreshes it would need there, so the game slows as on hardware.
+                acc -= frame_dt * (frame_periods_ - 1);
                 ran++;
             }
+            note_slow_frames();
             if (acc > frame_dt * 4) acc = 0;   // fell behind: drop, don't spiral
         }
         frames_since_ += ran;

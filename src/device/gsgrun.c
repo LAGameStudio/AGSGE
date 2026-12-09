@@ -28,6 +28,7 @@
 
 #include "gsg/gsg.h"
 #include "../common/ledmap.h"
+#include "../common/perfbench.h"
 
 #define BITS_PER_LONG (sizeof(long) * 8)
 #define NBITS(x) ((((x)-1) / BITS_PER_LONG) + 1)
@@ -583,11 +584,166 @@ static void make_dirs(const char *path)
     mkdir(buf, 0755);
 }
 
+/* ---- Speed measurement -------------------------------------------------------
+ * --bench times the shared perfbench workload and the frame upload/present path,
+ * reads the refresh rate off vsync, and prints a [measured] section for
+ * gsg-perf.txt so gsgsim throttles to this device instead of an estimate.
+ * --perf (or GSG_PERF=1) prints per-second frame timings while a cart runs, to
+ * compare against gsgsim's "Go speed" estimate for the same cart. */
+static double perf_us(uint64_t ticks)
+{
+    return (double)ticks * 1e6 / (double)SDL_GetPerformanceFrequency();
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+static double median(double *v, int n)
+{
+    qsort(v, (size_t)n, sizeof *v, cmp_double);
+    return n ? v[n / 2] : 0;
+}
+
+/* First value of "key" in a "key : value" file such as /proc/cpuinfo. */
+static int read_keyed(const char *path, const char *key, char *out, size_t cap)
+{
+    char line[256];
+    size_t klen = strlen(key);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, key, klen) != 0) continue;
+        char *v = strchr(line + klen, ':');
+        if (!v) continue;
+        v++;
+        while (*v == ' ' || *v == '\t') v++;
+        v[strcspn(v, "\r\n")] = 0;
+        snprintf(out, cap, "%s", v);
+        fclose(f);
+        return 1;
+    }
+    fclose(f);
+    return 0;
+}
+
+static long read_long(const char *path)
+{
+    long v = -1;
+    FILE *f = fopen(path, "r");
+    if (f) { if (fscanf(f, "%ld", &v) != 1) v = -1; fclose(f); }
+    return v;
+}
+
+static int bench(bool windowed)
+{
+    char cpu[128] = "unknown", hw[128] = "", part[32] = "", mem[64] = "?";
+    if (!read_keyed("/proc/cpuinfo", "model name", cpu, sizeof cpu)) read_keyed("/proc/cpuinfo", "Processor", cpu, sizeof cpu);
+    read_keyed("/proc/cpuinfo", "Hardware", hw, sizeof hw);
+    read_keyed("/proc/cpuinfo", "CPU part", part, sizeof part);
+    read_keyed("/proc/meminfo", "MemTotal", mem, sizeof mem);
+    int cores = 0;
+    {
+        char line[256];
+        FILE *f = fopen("/proc/cpuinfo", "r");
+        while (f && fgets(line, sizeof line, f)) cores += strncmp(line, "processor", 9) == 0;
+        if (f) fclose(f);
+    }
+    long cur = read_long("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
+    long max = read_long("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq");
+    char gov[64] = "?";
+    {
+        FILE *f = fopen("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "r");
+        if (f) { if (fgets(gov, sizeof gov, f)) gov[strcspn(gov, "\r\n")] = 0; fclose(f); }
+    }
+    printf("# gsgrun --bench: paste the [measured] section below into gsg-perf.txt\n");
+    printf("# cpu: %s, part %s, %d core(s), hardware %s\n", cpu, part[0] ? part : "?", cores, hw[0] ? hw : "?");
+    printf("# cpufreq cpu0: cur %ld kHz, max %ld kHz, governor %s; MemTotal %s\n", cur, max, gov, mem);
+    fflush(stdout);
+
+    static uint16_t fb[GSG_SCREEN_W * GSG_SCREEN_H];
+    static gsg_perfbench_entity ents[GSG_PERFBENCH_ENTITIES];
+    double runs[15];
+    volatile uint32_t sink = 0;
+    for (int i = 0; i < 18; i++) {
+        uint64_t t0 = SDL_GetPerformanceCounter();
+        sink += gsg_perfbench_run(fb, ents);
+        double us = perf_us(SDL_GetPerformanceCounter() - t0);
+        if (i >= 3) runs[i - 3] = us;   /* three warm-ups let cpufreq ramp */
+    }
+    double bench_best = runs[0];
+    for (int i = 1; i < 15; i++) if (runs[i] < bench_best) bench_best = runs[i];
+    double bench_med = median(runs, 15);
+    (void)sink;
+
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
+    SDL_ShowCursor(SDL_DISABLE);
+    SDL_Window *win = SDL_CreateWindow("gsgrun bench", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, GSG_SCREEN_W,
+                                       GSG_SCREEN_H, windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+    SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
+    if (win && !ren) ren = SDL_CreateRenderer(win, -1, 0);
+    if (!ren) { fprintf(stderr, "gsgrun: no renderer: %s\n", SDL_GetError()); return 1; }
+    SDL_RenderSetLogicalSize(ren, GSG_SCREEN_W, GSG_SCREEN_H);
+    SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, GSG_SCREEN_W, GSG_SCREEN_H);
+    SDL_RendererInfo ri;
+    const char *rname = SDL_GetRendererInfo(ren, &ri) == 0 ? ri.name : "?";
+    bool vsync_flag = SDL_GetRendererInfo(ren, &ri) == 0 && (ri.flags & SDL_RENDERER_PRESENTVSYNC);
+
+    enum { WARM = 30, N = 180 };
+    static double upload[N], present[N], interval[N];
+    uint64_t last = 0;
+    for (int i = 0; i < WARM + N; i++) {
+        fb[(i * 7919) % (GSG_SCREEN_W * GSG_SCREEN_H)] ^= 0xFFFF;   /* new content every frame */
+        uint64_t t0 = SDL_GetPerformanceCounter();
+        SDL_UpdateTexture(tex, NULL, fb, GSG_SCREEN_W * 2);
+        SDL_RenderClear(ren);
+        SDL_RenderCopy(ren, tex, NULL, NULL);
+        uint64_t t1 = SDL_GetPerformanceCounter();
+        SDL_RenderPresent(ren);
+        uint64_t t2 = SDL_GetPerformanceCounter();
+        if (i >= WARM) {
+            upload[i - WARM] = perf_us(t1 - t0);
+            present[i - WARM] = perf_us(t2 - t1);
+            interval[i - WARM] = perf_us(t2 - last);
+        }
+        last = t2;
+    }
+    double up = median(upload, N), pr = median(present, N), iv = median(interval, N);
+    /* A vsynced present blocks until the refresh, so frames arrive one refresh apart
+     * even though the work is far shorter. Without vsync, frames arrive as fast as the work. */
+    bool vsync = iv > 8000.0 && up < iv * 0.6;   /* 8 ms: no panel refreshes faster than 125 Hz */
+    double hz = vsync ? 1e6 / iv : 60.0;
+    printf("# renderer %s, vsync flag %d; upload+copy median %.0f us, present call median %.0f us, frame interval median %.0f us\n",
+           rname, vsync_flag ? 1 : 0, up, pr, iv);
+    printf("# perfbench v%d: best %.0f us, median %.0f us\n", GSG_PERFBENCH_VERSION, bench_best, bench_med);
+    if (!vsync) printf("# frames were not held to a refresh: vsync 0, refresh_hz assumed 60 (gsgrun paces to 60 itself)\n");
+    printf("[measured]\n");
+    printf("label GameStation Go (measured)\n");
+    printf("source measured\n");
+    printf("note %.40s, %ld MHz max, gsgrun --bench\n", cpu, max > 0 ? max / 1000 : 0);
+    printf("bench_version %d\n", GSG_PERFBENCH_VERSION);
+    printf("bench_us %.0f\n", bench_best);
+    /* Without vsync the present call's own time is work the frame pays for. */
+    printf("present_us %.0f\n", up + (vsync ? 0 : pr));
+    printf("refresh_hz %.2f\n", hz);
+    printf("vsync %d\n", vsync ? 1 : 0);
+    SDL_DestroyTexture(tex);
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: gsgrun [--data DIR] [--leds FILE] [--window] <cart.so>\n"
+            "usage: gsgrun [--data DIR] [--leds FILE] [--window] [--perf] <cart.so>\n"
             "       gsgrun --probe [SECONDS]   list input devices and LEDs, print live events\n"
+            "       gsgrun --bench [--window]  measure this device's speed for gsgsim (gsg-perf.txt)\n"
+            "--perf (or GSG_PERF=1) prints frame timings once a second while the cart runs.\n"
             "Hold HOME for one second to exit.\n"
             "env: GSG_PADDLE_DEVICE (name or /dev path), GSG_PADDLE_AXIS (ABS code), GSG_COIN_CODE (key code)\n");
 }
@@ -595,15 +751,19 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *cart_path = NULL, *data_arg = NULL, *leds_arg = NULL;
-    bool windowed = false;
+    bool windowed = false, bench_mode = false;
+    bool perf_log = getenv("GSG_PERF") && strcmp(getenv("GSG_PERF"), "0") != 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--probe")) return probe(i + 1 < argc ? atoi(argv[i + 1]) : 20);
+        else if (!strcmp(argv[i], "--bench")) bench_mode = true;
+        else if (!strcmp(argv[i], "--perf")) perf_log = true;
         else if (!strcmp(argv[i], "--data") && i + 1 < argc) data_arg = argv[++i];
         else if (!strcmp(argv[i], "--leds") && i + 1 < argc) leds_arg = argv[++i];
         else if (!strcmp(argv[i], "--window")) windowed = true;
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) { usage(); return 0; }
         else cart_path = argv[i];
     }
+    if (bench_mode) return bench(windowed);
     if (!cart_path) { usage(); return 2; }
 
     /* Defaults live beside cart: <dir>/data and <dir>/gsg-leds.txt */
@@ -727,12 +887,37 @@ int main(int argc, char **argv)
             else if (SDL_GetTicks() - home_down_at > 1000) running = false;
         } else home_down_at = 0;
 
+        uint64_t f0 = SDL_GetPerformanceCounter();
         cart->frame(&host, state, &in);
         g_frame++;
+        uint64_t f1 = SDL_GetPerformanceCounter();
         SDL_UpdateTexture(tex, NULL, fb, GSG_SCREEN_W * 2);
         SDL_RenderClear(ren);
         SDL_RenderCopy(ren, tex, NULL, NULL);
+        uint64_t f2 = SDL_GetPerformanceCounter();
         SDL_RenderPresent(ren);
+        if (perf_log) {
+            /* Same numbers gsgsim estimates: cart frame, upload, shown frame rate. */
+            static uint64_t win_start;
+            static double cart_sum, cart_peak, up_sum;
+            static int frames, late;
+            double cart_us = perf_us(f1 - f0), up_us = perf_us(f2 - f1);
+            if (!win_start) win_start = f0;
+            cart_sum += cart_us;
+            up_sum += up_us;
+            if (cart_us > cart_peak) cart_peak = cart_us;
+            if (cart_us + up_us > 1e6 / GSG_FPS) late++;
+            frames++;
+            uint64_t now_c = SDL_GetPerformanceCounter();
+            if (now_c - win_start >= freq) {
+                fprintf(stderr, "gsgrun perf: %.1f fps, cart avg %.2f ms peak %.2f ms, upload avg %.2f ms, %d frame(s) over %.1f ms\n",
+                        frames * (double)freq / (double)(now_c - win_start), cart_sum / frames / 1000, cart_peak / 1000,
+                        up_sum / frames / 1000, late, 1000.0 / GSG_FPS);
+                win_start = now_c;
+                cart_sum = cart_peak = up_sum = 0;
+                frames = late = 0;
+            }
+        }
 
         /* Pace to 60 Hz even without vsync. */
         next += freq / GSG_FPS;

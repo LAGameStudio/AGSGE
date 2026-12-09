@@ -1,0 +1,76 @@
+# gsg-perf.txt - how fast a GameStation Go is, for gsgsim's Go Speed throttle.
+#
+# gsgsim runs carts natively on the desktop, many times faster than the Go.
+# Each frame it scales the cart's desktop time into an estimated Go time:
+#
+#     go_time = desktop_time * bench_us / desktop_bench + present_us
+#
+# where desktop_bench is the shared workload (src/common/perfbench.h) timed on
+# this desktop at start-up, and bench_us is the same workload's time on a Go.
+# A frame that needs more than one refresh holds the screen for the extra
+# refreshes, as vsync does on the device: the game drops to 30 fps and audio
+# starves, exactly as it would there. Game state is never touched, so replays,
+# rewind and recorded input stay frame-exact.
+#
+# Right-click the simulator > Go Speed to switch profile or turn it off;
+# --throttle ID / --perf FILE on the command line. gsgsim looks for this file
+# beside the cart first, then in the SDK's tools/. Edits apply within a second.
+#
+# MEASURE YOUR GO. Both profiles below are ESTIMATES: nobody has run
+# `gsgrun --bench` on a GameStation Go yet. On the device (custom firmware, SSH):
+#
+#     ./gsgrun --bench
+#
+# prints a [measured] section (and the CPU model, clock and RAM). Paste it at
+# the end of this file; gsgsim then defaults to it.
+#
+# Keys: label, source (measured|estimate), note, bench_version (must match
+# GSG_PERFBENCH_VERSION), bench_us, present_us, refresh_hz, vsync (1|0).
+#
+# ---------------------------------------------------------------------------
+# How the estimates were made (December 2026). Atari publishes no specs.
+#
+# CPU. The SoC is not confirmed. Tom's Hardware's review guesses Rockchip
+#   RK3032, dual Cortex-A7, from GameStation Pro; a sibling My Arcade device
+#   is confirmed RK3032 (4096kb.pages.dev/posts/myarcadedoom), with U-Boot
+#   clocking its CPU PLL at 600 MHz. The closest documented part, RK3036, is a
+#   dual Cortex-A7 at up to 1.0 GHz with 16-bit DDR3-1066 (Wikipedia, List of
+#   Rockchip products). Cart code is single-threaded, so one core matters.
+#
+# bench_us. perfbench v1 compiled with the device flags (-O2 -march=armv7-a
+#   -mfpu=neon -mfloat-abi=hard) executes 6.47 million ARM instructions
+#   (counted under qemu-arm -one-insn-per-tb). Cortex-A7 is a partly
+#   dual-issue in-order core; ARM rates it 1.9 DMIPS/MHz, roughly one
+#   instruction per cycle on cache-resident code. Allowing for the 1.2 MB
+#   frame buffer traffic on a 16-bit memory bus:
+#     go    = 6.47M instr * 1.25 cycles / 1000 MHz = 8090 us
+#     worst = 6.47M instr * 1.50 cycles /  600 MHz = 16170 us
+#
+# present_us. gsgrun copies the 1024x600 RGB565 frame (1.2 MB) into an SDL
+#   texture, and the GLES driver copies it again for the GPU. Two copies move
+#   4.8 MB (read + write); at the 2.13 GB/s peak of 16-bit DDR3-1066 that is
+#   2.3 ms, a floor. worst assumes about 55% of peak: 4.0 ms.
+#
+# refresh_hz, vsync. gsgrun asks SDL for vsync on KMSDRM and paces to 60 Hz.
+#   The panel's refresh rate has not been measured; 60 is assumed.
+# ---------------------------------------------------------------------------
+
+[go]
+label GameStation Go
+source estimate
+note Cortex-A7 1.0 GHz, unmeasured
+bench_version 1
+bench_us 8090
+present_us 2300
+refresh_hz 60
+vsync 1
+
+[worst]
+label Go, worst case
+source estimate
+note Cortex-A7 600 MHz, unmeasured
+bench_version 1
+bench_us 16170
+present_us 4000
+refresh_hz 60
+vsync 1
