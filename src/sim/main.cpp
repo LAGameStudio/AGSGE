@@ -284,12 +284,28 @@ std::unique_ptr<Machine> open_machine(const Options &o, std::string *err)
     return make_cart_machine(o.content, o.data_dir, err);
 }
 
+// Share of a full 1024x600 frame the device uploads each present (set_view shrinks it).
+double view_fraction(const FrameView &fv)
+{
+    return (double)fv.width * fv.height / ((double)GSG_SCREEN_W * GSG_SCREEN_H);
+}
+
 bool save_bmp(const FrameView &fv, const std::string &path)
 {
     uint32_t fmt = fv.format == PixelFormat::RGB565 ? SDL_PIXELFORMAT_RGB565 : SDL_PIXELFORMAT_ARGB8888;
     SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom((void *)fv.pixels, fv.width, fv.height,
                                                         fv.format == PixelFormat::RGB565 ? 16 : 32, fv.pitch_bytes, fmt);
     if (!s) return false;
+    if (fv.screen_w > 0) {   // cart view: save what the device screen shows
+        SDL_Surface *full = SDL_CreateRGBSurfaceWithFormat(0, GSG_SCREEN_W, GSG_SCREEN_H, 16, SDL_PIXELFORMAT_RGB565);
+        if (full) {
+            SDL_FillRect(full, nullptr, 0);
+            SDL_Rect dst = {(GSG_SCREEN_W - fv.screen_w) / 2, (GSG_SCREEN_H - fv.screen_h) / 2, fv.screen_w, fv.screen_h};
+            SDL_BlitScaled(s, nullptr, full, &dst);
+            SDL_FreeSurface(s);
+            s = full;
+        }
+    }
     bool ok = SDL_SaveBMP(s, path.c_str()) == 0;
     SDL_FreeSurface(s);
     return ok;
@@ -325,17 +341,26 @@ int run_headless(Options &o)
         throttle.locate(o.perf, o.core.empty() ? o.content : "");
         std::string id = o.throttle.empty() ? throttle.default_id() : o.throttle;
         if (!throttle.select(id)) { fprintf(stderr, "gsgsim: no throttle profile '%s'\n", id.c_str()); return 2; }
+        throttle.restart(0);
     }
+    // With Go Speed on, ticks run in passes as gsgrun runs them; time is virtual, so nothing waits.
+    int pass_left = 0, pass_size = 0;
     for (long i = 0; i < o.headless; i++) {
+        if (throttle.active() && pass_left == 0) pass_left = pass_size = throttle.begin_pass(throttle.busy_until(), m->fps());
         raw = RawInput();
         apply_script(o.script, m->frame_count, raw, paddle);
         apply_key_mode(o.key_mode, raw, paddle, last_paddle);
-        gsg_input in = replay && (size_t)i < rec.inputs.size() ? rec.inputs[i] : ib.build(raw, m->frame_count);
+        bool replayed = replay && (size_t)i < rec.inputs.size();
+        gsg_input in = replayed ? rec.inputs[i] : ib.build(raw, m->frame_count);
+        if (!replayed && pass_left > 1) in.frame_flags |= GSG_FRAME_NO_PRESENT;   // catch-up tick
         last_paddle = in.paddle;
         if (!o.record.empty()) out.inputs.push_back(in);
         double t0 = Throttle::clock();
         m->run_frame(in);
-        throttle.frame(Throttle::clock() - t0, m->fps());
+        if (throttle.active()) {
+            throttle.tick(Throttle::clock() - t0);
+            if (--pass_left == 0 || i + 1 == o.headless) { throttle.end_pass(view_fraction(m->frame())); pass_left = 0; }
+        }
         audio.clear();
         m->drain_audio(audio);
         audio_samples += audio.size() / 2;
@@ -345,9 +370,12 @@ int run_headless(Options &o)
         printf("gsgsim: Go speed [%s] %s (%s) from %s, this desktop is x%.1f a Go\n", p->id.c_str(), p->label.c_str(),
                p->source.c_str(), throttle.path().empty() ? "built-in profiles" : throttle.path().c_str(), throttle.scale());
         for (const std::string &w : throttle.warnings()) printf("  warning %s\n", w.c_str());
-        printf("gsgsim: Go frame time est. avg %.2f ms, peak %.2f ms, budget %.2f ms; %llu of %llu frames over budget\n",
-               throttle.total_avg_us() / 1000, throttle.total_peak_us() / 1000, throttle.budget_us(m->fps()) / 1000,
-               (unsigned long long)throttle.total_slow(), (unsigned long long)throttle.total_frames());
+        double secs = std::max(1e-6, throttle.total_device_s());
+        printf("gsgsim: on a Go: simulation %.1f Hz (%llu ticks dropped), screen %.1f fps over %.2f s\n",
+               throttle.total_ticks() / secs, (unsigned long long)throttle.total_dropped(), throttle.total_presents() / secs, secs);
+        printf("gsgsim: Go tick est. avg %.2f ms, peak %.2f ms of %.2f ms; upload %.2f ms per shown frame\n",
+               throttle.total_tick_avg_us() / 1000, throttle.total_tick_peak_us() / 1000,
+               throttle.tick_budget_us(m->fps()) / 1000, throttle.total_upload_avg_us() / 1000);
     }
     if (!o.record.empty()) {
         if (!out.save(o.record)) { fprintf(stderr, "gsgsim: cannot write %s\n", o.record.c_str()); return 1; }
@@ -460,7 +488,12 @@ private:
 
     // Go speed (throttle.h)
     Throttle throttle_;
-    double frame_periods_ = 1;      // device frame periods the last machine frame occupied
+    // gsgrun's loop replayed on a device clock (us) that advances with wall time x speed.
+    bool throttle_running_ = false; // timeline live; false while paused, rewinding or in a menu
+    double dev_now_ = 0;
+    double present_at_ = -1;        // device time the pending picture reaches the screen
+    bool catchup_ = false;          // current tick is a catch-up tick: GSG_FRAME_NO_PRESENT
+    bool screen_held_ = false;      // keep showing the last presented picture
     uint32_t slow_notice_at_ = 0;
     void locate_throttle();
     void note_slow_frames();
@@ -829,7 +862,7 @@ void App::step_once(const gsg_input &in, bool keep_audio)
     double t0 = Throttle::clock();
     m_->run_frame(in);
     double host_us = Throttle::clock() - t0;
-    if (keep_audio) frame_periods_ = throttle_.frame(host_us, m_->fps());   // rewind replays don't count
+    if (keep_audio && throttle_running_) throttle_.tick(host_us);   // rewind replays don't count
     std::vector<int16_t> a;
     m_->drain_audio(a);
     if (keep_audio && audio_ && !a.empty()) {
@@ -875,6 +908,7 @@ void App::tick_machine(bool rewinding)
         }
         apply_key_mode(opt_.key_mode, r, paddle_, last_in_.paddle);
         in = ib_.build(r, m_->frame_count);
+        if (catchup_) in.frame_flags |= GSG_FRAME_NO_PRESENT;   // as gsgrun flags catch-up ticks
     }
     raw_.trackball_dx = raw_.trackball_dy = 0;
 
@@ -1031,6 +1065,7 @@ void App::menu_choose(int id)
         if (id >= kSpeedBase && id - kSpeedBase < (int)throttle_.profiles().size()) {
             const PerfProfile &p = throttle_.profiles()[id - kSpeedBase];
             throttle_.select(p.id);
+            throttle_running_ = false;
             char buf[200];
             snprintf(buf, sizeof buf, "Go speed: %s (%s), this desktop runs x%.1f faster", p.label.c_str(),
                      p.source.c_str(), throttle_.scale());
@@ -1097,6 +1132,7 @@ void App::locate_throttle()
 {
     bool first = throttle_.profiles().empty();
     std::string keep = throttle_.selected_id();
+    throttle_running_ = false;
     throttle_.locate(opt_.perf, opt_.core.empty() ? opt_.content : "");
     std::string want = !first ? keep : opt_.throttle.empty() ? throttle_.default_id() : opt_.throttle;
     if (!throttle_.select(want)) {
@@ -1115,11 +1151,11 @@ void App::locate_throttle()
 // Tell the developer once in a while when the cart is too heavy for the device.
 void App::note_slow_frames()
 {
-    if (!throttle_.active() || throttle_.slow_percent() == 0 || SDL_GetTicks() - slow_notice_at_ < 8000) return;
+    if (!throttle_.active() || !throttle_.struggling() || SDL_GetTicks() - slow_notice_at_ < 8000) return;
     slow_notice_at_ = SDL_GetTicks();
     char buf[200];
-    snprintf(buf, sizeof buf, "too heavy for a Go: peak %.1f ms per frame vs %.1f ms budget, a Go shows %.0f fps",
-             throttle_.peak_device_us() / 1000, throttle_.budget_us(m_->fps()) / 1000, throttle_.device_fps());
+    snprintf(buf, sizeof buf, "too heavy for a Go: simulation %.0f Hz of 60, screen %.0f fps (tick %.1f ms, upload %.1f ms)",
+             throttle_.sim_hz(), throttle_.screen_fps(), throttle_.avg_tick_us() / 1000, throttle_.avg_upload_us() / 1000);
     status(buf, 5000, 1);
 }
 
@@ -1265,7 +1301,8 @@ void App::draw_screen(float x, float y, float w, float h)
 {
     FrameView fv = m_->frame();
     if (!fv.pixels || fv.width <= 0) return;
-    if (!screen_tex_ || tex_w_ != fv.width || tex_h_ != fv.height || tex_fmt_ != fv.format) {
+    bool fresh = !screen_tex_ || tex_w_ != fv.width || tex_h_ != fv.height || tex_fmt_ != fv.format;
+    if (fresh) {
         if (screen_tex_) SDL_DestroyTexture(screen_tex_);
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
         screen_tex_ = SDL_CreateTexture(ren_, fv.format == PixelFormat::RGB565 ? SDL_PIXELFORMAT_RGB565 : SDL_PIXELFORMAT_ARGB8888,
@@ -1273,12 +1310,14 @@ void App::draw_screen(float x, float y, float w, float h)
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
         tex_w_ = fv.width; tex_h_ = fv.height; tex_fmt_ = fv.format;
     }
-    SDL_UpdateTexture(screen_tex_, nullptr, fv.pixels, fv.pitch_bytes);
+    // Go speed holds the last presented picture, as the device's screen does.
+    if (!screen_held_ || fresh) SDL_UpdateTexture(screen_tex_, nullptr, fv.pixels, fv.pitch_bytes);
     draw_->rect(x, y, w, h, rgba(0x000000));
     float aspect = fv.aspect > 0 ? fv.aspect : (float)fv.width / fv.height;
     float dw = w, dh = w / aspect;
     if (dh > h) { dh = h; dw = h * aspect; }
     if (fv.width == GSG_SCREEN_W && fv.height == GSG_SCREEN_H) { dw = w; dh = h; }
+    if (fv.screen_w > 0) { dw = w * fv.screen_w / GSG_SCREEN_W; dh = h * fv.screen_h / GSG_SCREEN_H; }
     SDL_FRect dst = {x + (w - dw) / 2, y + (h - dh) / 2, dw, dh};
     SDL_RenderCopyF(ren_, screen_tex_, nullptr, &dst);
 }
@@ -1381,18 +1420,21 @@ void App::draw_inspector(float x, float y, float w, float h)
              rewind_.size(), rewind_bytes_ / 1024, recording_ ? "  REC" : "");
     line(buf, recording_ ? rgba(0xFF5A5A) : dim);
     if (const PerfProfile *p = throttle_.active()) {
-        double budget = throttle_.budget_us(m_->fps());
-        snprintf(buf, sizeof buf, "GO SPEED %s %s  x%.1f  %.0f fps", p->id.substr(0, 12).c_str(),
-                 p->measured() ? "measured" : "estimate", throttle_.scale(), throttle_.device_fps());
+        double budget = throttle_.tick_budget_us(m_->fps());
+        snprintf(buf, sizeof buf, "GO SPEED %s %s  x%.1f", p->id.substr(0, 12).c_str(),
+                 p->measured() ? "measured" : "estimate", throttle_.scale());
         line(buf, accent);
-        snprintf(buf, sizeof buf, "est %.1f avg %.1f peak / %.1f ms  %d%% late", throttle_.avg_device_us() / 1000,
-                 throttle_.peak_device_us() / 1000, budget / 1000, throttle_.slow_percent());
-        line(buf, throttle_.slow_percent() ? warn : dim);
-        // Budget bar: average fill, peak tick; red past the device's frame budget.
-        float bw = 520, frac = (float)std::min(1.5, throttle_.avg_device_us() / budget) / 1.5f;
-        float pk = (float)std::min(1.5, throttle_.peak_device_us() / budget) / 1.5f;
+        snprintf(buf, sizeof buf, "on a Go: sim %.0f Hz  screen %.0f fps%s", throttle_.sim_hz(), throttle_.screen_fps(),
+                 throttle_.dropped() ? "  DROPPING" : "");
+        line(buf, throttle_.struggling() ? warn : accent);
+        snprintf(buf, sizeof buf, "tick %.1f avg %.1f peak / %.1f ms  upload %.1f", throttle_.avg_tick_us() / 1000,
+                 throttle_.peak_tick_us() / 1000, budget / 1000, throttle_.avg_upload_us() / 1000);
+        line(buf, throttle_.peak_tick_us() > budget ? warn : dim);
+        // Budget bar: average fill, peak tick, amber mark at one tick's budget.
+        float bw = 520, frac = (float)std::min(1.5, throttle_.avg_tick_us() / budget) / 1.5f;
+        float pk = (float)std::min(1.5, throttle_.peak_tick_us() / budget) / 1.5f;
         d.rect(cx, cy, bw, 6, rgba(0x262A33));
-        d.rect(cx, cy, bw * frac, 6, throttle_.peak_device_us() > budget ? rgba(0xFF5A5A) : rgba(0x38D6FF));
+        d.rect(cx, cy, bw * frac, 6, throttle_.peak_tick_us() > budget ? rgba(0xFF5A5A) : rgba(0x38D6FF));
         d.rect(cx + bw * pk - 1, cy - 2, 2, 10, rgba(0xE8ECF4));
         d.rect(cx + bw / 1.5f, cy - 3, 1, 12, warn);   // 100% of budget
         cy += 12;
@@ -1600,6 +1642,8 @@ int App::run()
         double frame_dt = 1.0 / m_->fps();
 
         int ran = 0;
+        bool throttled = throttle_.active() && !modal() && !rewinding && !paused_;
+        if (!throttled) { throttle_running_ = false; present_at_ = -1; }
         if (modal()) {
             acc = 0;   // menu or prompt open: hold the machine still
         } else if (rewinding) {
@@ -1611,20 +1655,37 @@ int App::run()
             if (step_) { step_ = false; uint64_t t0 = SDL_GetPerformanceCounter(); tick_machine(false);
                          frame_ms_ = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / freq; ran = 1; }
             if (audio_) SDL_ClearQueuedAudio(audio_);
+        } else if (throttled) {
+            // Go speed: run gsgrun's loop on the device clock. Each pass runs the ticks
+            // that are due, then the picture appears when its upload and vsync are done.
+            acc = 0;
+            dev_now_ += dt * speed * 1e6;
+            if (!throttle_running_) { throttle_.restart(dev_now_); throttle_running_ = true; }
+            if (present_at_ >= 0 && dev_now_ >= present_at_) { screen_held_ = false; present_at_ = -1; }
+            for (int passes = 0; present_at_ < 0 && dev_now_ >= throttle_.busy_until() && passes < (fast ? 8 : 4) &&
+                                 !paused_; passes++) {
+                int due = throttle_.begin_pass(dev_now_, m_->fps());
+                for (int k = 0; k < due && !paused_; k++) {
+                    catchup_ = k < due - 1;
+                    uint64_t t0 = SDL_GetPerformanceCounter();
+                    tick_machine(false);
+                    frame_ms_ = frame_ms_ * 0.9 + 0.1 * (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / freq;
+                    ran++;
+                }
+                catchup_ = false;
+                present_at_ = throttle_.end_pass(view_fraction(m_->frame()));
+                if (dev_now_ >= present_at_) { screen_held_ = false; present_at_ = -1; }
+            }
+            note_slow_frames();
         } else {
             acc += dt * speed;
             while (acc >= frame_dt && ran < (fast ? 8 : 4) && !paused_) {
                 acc -= frame_dt;
-                frame_periods_ = 1;
                 uint64_t t0 = SDL_GetPerformanceCounter();
                 tick_machine(false);
                 frame_ms_ = frame_ms_ * 0.9 + 0.1 * (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / freq;
-                // Go speed: a frame too heavy for the device holds the screen for
-                // the refreshes it would need there, so the game slows as on hardware.
-                acc -= frame_dt * (frame_periods_ - 1);
                 ran++;
             }
-            note_slow_frames();
             if (acc > frame_dt * 4) acc = 0;   // fell behind: drop, don't spiral
         }
         frames_since_ += ran;
@@ -1634,6 +1695,7 @@ int App::run()
             perf_last_ = now;
         }
         render();
+        screen_held_ = throttle_running_;   // until the next present, the device screen keeps this picture
         if (!vsync_) SDL_Delay(1);
         if (opt_.exit_after >= 0 && (long)m_->frame_count >= opt_.exit_after) running_ = false;
     }

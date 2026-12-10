@@ -481,12 +481,116 @@ static void cb_led(int led, uint8_t v)
 /* ---- host callbacks ------------------------------------------------------ */
 static SDL_AudioDeviceID g_audio;
 
+/* ---- audio queue ----------------------------------------------------------
+ * Cart pushes ~800 frames per tick; ALSA drains 48000 per second. Keep a small
+ * prefilled queue (about AUDIO_TARGET ticks) so one late tick never empties it.
+ * Simulation clock and sound card clock never match exactly, so when occupancy
+ * drifts away from target, trim or repeat a few frames per push (gentle near
+ * target, at most AUDIO_DRIFT_MAX frames = 2% when far off) instead of letting
+ * queue run dry or dropping whole chunks. */
+#define AUDIO_TICK_BYTES (GSG_AUDIO_FRAMES_PER_TICK * 4)
+#define AUDIO_TARGET 4              /* ticks queued in steady state (~67 ms) */
+#define AUDIO_LOW 2
+#define AUDIO_HIGH 8
+#define AUDIO_CAP 12                /* hard ceiling (~200 ms) */
+#define AUDIO_DRIFT_MIN 2           /* frames per push near target (0.25%) */
+#define AUDIO_DRIFT_MAX 16          /* frames per push far from target (2%) */
+static bool g_audio_started;
+static struct {
+    uint32_t starve, trim, pad, overflow;   /* counters since last stats line */
+    uint32_t q_min, q_max;                  /* queued bytes before push */
+} g_aud;
+
+static void audio_prefill(int ticks)
+{
+    static int16_t silence[GSG_AUDIO_FRAMES_PER_TICK * 2];
+    for (int i = 0; i < ticks; i++) SDL_QueueAudio(g_audio, silence, sizeof silence);
+}
+
 static void cb_audio(const int16_t *s, int frames)
 {
     if (!g_audio || !s || frames <= 0) return;
-    if (SDL_GetQueuedAudioSize(g_audio) < GSG_AUDIO_RATE * 4 / 8)   /* keep latency under ~125 ms */
-        SDL_QueueAudio(g_audio, s, (Uint32)frames * 4);
+    Uint32 q = SDL_GetQueuedAudioSize(g_audio);
+    if (q < g_aud.q_min) g_aud.q_min = q;
+    if (q > g_aud.q_max) g_aud.q_max = q;
+    if (!g_audio_started) {
+        audio_prefill(AUDIO_TARGET - 1);
+        g_audio_started = true;
+    } else if (q == 0) {
+        g_aud.starve++;
+        audio_prefill(AUDIO_TARGET / 2);   /* re-prime so next late tick is covered */
+    }
+    if (q > (Uint32)AUDIO_TICK_BYTES * AUDIO_CAP) { g_aud.overflow++; return; }
+    const Uint32 tgt = (Uint32)AUDIO_TICK_BYTES * AUDIO_TARGET;
+    int adjust = 0;   /* >0 repeat frames, <0 trim frames */
+    if (q > (Uint32)AUDIO_TICK_BYTES * AUDIO_HIGH) adjust = -AUDIO_DRIFT_MAX;
+    else if (q > tgt + AUDIO_TICK_BYTES) adjust = -AUDIO_DRIFT_MIN;
+    else if (q < (Uint32)AUDIO_TICK_BYTES * AUDIO_LOW) adjust = AUDIO_DRIFT_MAX;
+    else if (q + AUDIO_TICK_BYTES < tgt) adjust = AUDIO_DRIFT_MIN;
+    if (adjust < 0 && frames > AUDIO_DRIFT_MAX * 8) {
+        frames += adjust;
+        g_aud.trim++;
+    }
+    SDL_QueueAudio(g_audio, s, (Uint32)frames * 4);
+    if (adjust > 0) {   /* repeat last frame: inaudible at this length */
+        int16_t tail[AUDIO_DRIFT_MAX * 2];
+        for (int i = 0; i < adjust; i++) { tail[2 * i] = s[2 * (frames - 1)]; tail[2 * i + 1] = s[2 * (frames - 1) + 1]; }
+        SDL_QueueAudio(g_audio, tail, (Uint32)adjust * 4);
+        g_aud.pad++;
+    }
 }
+
+/* ---- view: optional smaller picture, scaled by GPU ------------------------- */
+static int g_view_w = GSG_SCREEN_W, g_view_h = GSG_SCREEN_H;
+static bool g_view_dirty = true;
+static int cb_set_view(int w, int h)
+{
+    if (w < 16 || h < 16 || w > GSG_SCREEN_W || h > GSG_SCREEN_H) return 0;
+    if (w != g_view_w || h != g_view_h) g_view_dirty = true;
+    g_view_w = w;
+    g_view_h = h;
+    return 1;
+}
+
+/* ---- timing stats (GSG_STATS=path.csv) ------------------------------------- */
+#define STAT_MAX 256
+typedef struct {
+    FILE *f;
+    uint64_t t0, last;
+    int ticks, presents, missed, dropped;
+    int n_cart, n_up, n_pres, n_loop;
+    float cart[STAT_MAX], up[STAT_MAX], pres[STAT_MAX], loop[STAT_MAX];
+} stats_t;
+static int cmp_f(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+static float pct(float *v, int n, int p)
+{
+    if (n <= 0) return 0.f;
+    qsort(v, (size_t)n, sizeof *v, cmp_f);
+    int i = (n * p) / 100;
+    return v[i >= n ? n - 1 : i];
+}
+static void stat_add(float *v, int *n, float x) { if (*n < STAT_MAX) v[(*n)++] = x; }
+static void stats_flush(stats_t *st, uint64_t now, uint64_t freq)
+{
+    double secs = (double)(now - st->last) / (double)freq;
+    if (st->f && secs > 0) {
+        fprintf(st->f, "%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.1f,%.1f,%u,%u,%u,%u\n",
+                (double)(now - st->t0) / (double)freq, st->ticks / secs, st->presents / secs,
+                pct(st->cart, st->n_cart, 50), pct(st->cart, st->n_cart, 95),
+                pct(st->up, st->n_up, 50), pct(st->pres, st->n_pres, 50),
+                pct(st->loop, st->n_loop, 50), pct(st->loop, st->n_loop, 95),
+                st->missed, st->dropped,
+                g_aud.q_min == 0xFFFFFFFFu ? 0.0 : g_aud.q_min / 192.0, g_aud.q_max / 192.0,
+                g_aud.starve, g_aud.trim, g_aud.pad, g_aud.overflow);
+        fflush(st->f);
+    }
+    st->last = now;
+    st->ticks = st->presents = st->missed = st->dropped = 0;
+    st->n_cart = st->n_up = st->n_pres = st->n_loop = 0;
+    memset(&g_aud, 0, sizeof g_aud);
+    g_aud.q_min = 0xFFFFFFFFu;
+}
+
 static void cb_log(const char *fmt, ...)
 {
     va_list ap;
@@ -588,8 +692,8 @@ static void make_dirs(const char *path)
  * --bench times the shared perfbench workload and the frame upload/present path,
  * reads the refresh rate off vsync, and prints a [measured] section for
  * gsg-perf.txt so gsgsim throttles to this device instead of an estimate.
- * --perf (or GSG_PERF=1) prints per-second frame timings while a cart runs, to
- * compare against gsgsim's "Go speed" estimate for the same cart. */
+ * GSG_STATS=file.csv logs per-second timings while a cart runs, to compare
+ * against gsgsim's Go Speed estimate for the same cart. */
 static double perf_us(uint64_t ticks)
 {
     return (double)ticks * 1e6 / (double)SDL_GetPerformanceFrequency();
@@ -693,31 +797,33 @@ static int bench(bool windowed)
     bool vsync_flag = SDL_GetRendererInfo(ren, &ri) == 0 && (ri.flags & SDL_RENDERER_PRESENTVSYNC);
 
     enum { WARM = 30, N = 180 };
-    static double upload[N], present[N], interval[N];
+    static double upload[N], copy[N], present[N], interval[N];
     uint64_t last = 0;
     for (int i = 0; i < WARM + N; i++) {
         fb[(i * 7919) % (GSG_SCREEN_W * GSG_SCREEN_H)] ^= 0xFFFF;   /* new content every frame */
         uint64_t t0 = SDL_GetPerformanceCounter();
         SDL_UpdateTexture(tex, NULL, fb, GSG_SCREEN_W * 2);
+        uint64_t tu = SDL_GetPerformanceCounter();
         SDL_RenderClear(ren);
         SDL_RenderCopy(ren, tex, NULL, NULL);
         uint64_t t1 = SDL_GetPerformanceCounter();
         SDL_RenderPresent(ren);
         uint64_t t2 = SDL_GetPerformanceCounter();
         if (i >= WARM) {
-            upload[i - WARM] = perf_us(t1 - t0);
+            upload[i - WARM] = perf_us(tu - t0);
+            copy[i - WARM] = perf_us(t1 - tu);
             present[i - WARM] = perf_us(t2 - t1);
             interval[i - WARM] = perf_us(t2 - last);
         }
         last = t2;
     }
-    double up = median(upload, N), pr = median(present, N), iv = median(interval, N);
+    double up = median(upload, N), cp = median(copy, N), pr = median(present, N), iv = median(interval, N);
     /* A vsynced present blocks until the refresh, so frames arrive one refresh apart
      * even though the work is far shorter. Without vsync, frames arrive as fast as the work. */
-    bool vsync = iv > 8000.0 && up < iv * 0.6;   /* 8 ms: no panel refreshes faster than 125 Hz */
+    bool vsync = iv > 8000.0 && up + cp < iv * 0.6;   /* 8 ms: no panel refreshes faster than 125 Hz */
     double hz = vsync ? 1e6 / iv : 60.0;
-    printf("# renderer %s, vsync flag %d; upload+copy median %.0f us, present call median %.0f us, frame interval median %.0f us\n",
-           rname, vsync_flag ? 1 : 0, up, pr, iv);
+    printf("# renderer %s, vsync flag %d; full-frame upload median %.0f us, clear+copy %.0f us, present call %.0f us, "
+           "frame interval %.0f us\n", rname, vsync_flag ? 1 : 0, up, cp, pr, iv);
     printf("# perfbench v%d: best %.0f us, median %.0f us\n", GSG_PERFBENCH_VERSION, bench_best, bench_med);
     if (!vsync) printf("# frames were not held to a refresh: vsync 0, refresh_hz assumed 60 (gsgrun paces to 60 itself)\n");
     printf("[measured]\n");
@@ -726,8 +832,9 @@ static int bench(bool windowed)
     printf("note %.40s, %ld MHz max, gsgrun --bench\n", cpu, max > 0 ? max / 1000 : 0);
     printf("bench_version %d\n", GSG_PERFBENCH_VERSION);
     printf("bench_us %.0f\n", bench_best);
+    printf("upload_us %.0f\n", up);
     /* Without vsync the present call's own time is work the frame pays for. */
-    printf("present_us %.0f\n", up + (vsync ? 0 : pr));
+    printf("present_us %.0f\n", cp + (vsync ? 0 : pr));
     printf("refresh_hz %.2f\n", hz);
     printf("vsync %d\n", vsync ? 1 : 0);
     SDL_DestroyTexture(tex);
@@ -740,23 +847,21 @@ static int bench(bool windowed)
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: gsgrun [--data DIR] [--leds FILE] [--window] [--perf] <cart.so>\n"
+            "usage: gsgrun [--data DIR] [--leds FILE] [--window] <cart.so>\n"
             "       gsgrun --probe [SECONDS]   list input devices and LEDs, print live events\n"
             "       gsgrun --bench [--window]  measure this device's speed for gsgsim (gsg-perf.txt)\n"
-            "--perf (or GSG_PERF=1) prints frame timings once a second while the cart runs.\n"
             "Hold HOME for one second to exit.\n"
-            "env: GSG_PADDLE_DEVICE (name or /dev path), GSG_PADDLE_AXIS (ABS code), GSG_COIN_CODE (key code)\n");
+            "env: GSG_PADDLE_DEVICE (name or /dev path), GSG_PADDLE_AXIS (ABS code), GSG_COIN_CODE (key code)\n"
+            "     GSG_STATS=file.csv (per-second timing), GSG_VSYNC=0 (no vsync)\n");
 }
 
 int main(int argc, char **argv)
 {
     const char *cart_path = NULL, *data_arg = NULL, *leds_arg = NULL;
     bool windowed = false, bench_mode = false;
-    bool perf_log = getenv("GSG_PERF") && strcmp(getenv("GSG_PERF"), "0") != 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--probe")) return probe(i + 1 < argc ? atoi(argv[i + 1]) : 20);
         else if (!strcmp(argv[i], "--bench")) bench_mode = true;
-        else if (!strcmp(argv[i], "--perf")) perf_log = true;
         else if (!strcmp(argv[i], "--data") && i + 1 < argc) data_arg = argv[++i];
         else if (!strcmp(argv[i], "--leds") && i + 1 < argc) leds_arg = argv[++i];
         else if (!strcmp(argv[i], "--window")) windowed = true;
@@ -794,11 +899,26 @@ int main(int argc, char **argv)
     SDL_Window *win = SDL_CreateWindow(cart->name ? cart->name : "gsgrun", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        GSG_SCREEN_W, GSG_SCREEN_H, windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
     if (!win) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
-    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    const char *vs = getenv("GSG_VSYNC");
+    bool vsync = !(vs && vs[0] == '0');
+    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0));
     if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
     if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
+    {
+        SDL_RendererInfo ri;
+        if (SDL_GetRendererInfo(ren, &ri) == 0) {
+            bool native565 = false;
+            fprintf(stderr, "gsgrun: renderer %s%s, textures:", ri.name, ri.flags & SDL_RENDERER_PRESENTVSYNC ? " vsync" : "");
+            for (Uint32 i = 0; i < ri.num_texture_formats; i++) {
+                fprintf(stderr, " %s", SDL_GetPixelFormatName(ri.texture_formats[i]));
+                if (ri.texture_formats[i] == SDL_PIXELFORMAT_RGB565) native565 = true;
+            }
+            fprintf(stderr, "%s\n", native565 ? "" : " (RGB565 converted by SDL)");
+        }
+    }
     SDL_RenderSetLogicalSize(ren, GSG_SCREEN_W, GSG_SCREEN_H);   /* HDMI: scale to TV */
-    SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, GSG_SCREEN_W, GSG_SCREEN_H);
+    SDL_Texture *tex = NULL;
+    SDL_Rect view_dst = {0, 0, GSG_SCREEN_W, GSG_SCREEN_H};
 
     SDL_AudioSpec want, have;
     SDL_zero(want);
@@ -809,6 +929,7 @@ int main(int argc, char **argv)
     g_audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (g_audio) SDL_PauseAudioDevice(g_audio, 0);
     else fprintf(stderr, "gsgrun: no audio: %s\n", SDL_GetError());
+    g_aud.q_min = 0xFFFFFFFFu;
 
     uint16_t *fb = (uint16_t *)calloc((size_t)GSG_SCREEN_W * GSG_SCREEN_H, 2);
     void *state = calloc(1, cart->state_size ? cart->state_size : 1);
@@ -827,6 +948,7 @@ int main(int argc, char **argv)
     host.data_dir = data_dir;
     host.raw_events = cb_raw_events;
     host.raw_device_name = cb_raw_device_name;
+    host.set_view = cb_set_view;
 
     scan_devices();
     if (!has_role(ROLE_KEYS)) fprintf(stderr, "gsgrun: no controller found; using SDL keyboard fallback\n");
@@ -843,92 +965,129 @@ int main(int argc, char **argv)
     uint32_t home_down_at = 0, last_scan = SDL_GetTicks();
     bool running = true;
     const uint64_t freq = SDL_GetPerformanceFrequency();
-    uint64_t next = SDL_GetPerformanceCounter();
+    const uint64_t period = freq / GSG_FPS;
+    uint64_t next_tick = SDL_GetPerformanceCounter();
+    stats_t st;
+    memset(&st, 0, sizeof st);
+    {
+        const char *sp = getenv("GSG_STATS");
+        if (sp && *sp) {
+            st.f = fopen(sp, "w");
+            if (st.f) fprintf(st.f, "t_s,sim_hz,present_hz,cart_ms_p50,cart_ms_p95,upload_ms_p50,present_ms_p50,"
+                                    "loop_ms_p50,loop_ms_p95,missed_present,dropped_ticks,audio_q_min_ms,audio_q_max_ms,"
+                                    "audio_starve,audio_trim,audio_pad,audio_overflow\n");
+            else fprintf(stderr, "gsgrun: cannot write %s\n", sp);
+        }
+        st.t0 = st.last = SDL_GetPerformanceCounter();
+    }
+    uint64_t loop_start = SDL_GetPerformanceCounter();
+    /* Fixed 60 Hz simulation, decoupled from display. Each pass runs every tick
+     * that is due (all but the last flagged GSG_FRAME_NO_PRESENT), then uploads
+     * and presents once. With vsync, present paces the loop at panel rate. */
     while (running) {
         SDL_Event e;
-        uint32_t kb_held = 0;
         while (SDL_PollEvent(&e))
             if (e.type == SDL_QUIT) running = false;
-        if (!has_role(ROLE_KEYS)) {   /* desktop fallback */
-            const Uint8 *ks = SDL_GetKeyboardState(NULL);
-            if (ks[SDL_SCANCODE_UP]) kb_held |= GSG_BTN_UP;
-            if (ks[SDL_SCANCODE_DOWN]) kb_held |= GSG_BTN_DOWN;
-            if (ks[SDL_SCANCODE_LEFT]) kb_held |= GSG_BTN_LEFT;
-            if (ks[SDL_SCANCODE_RIGHT]) kb_held |= GSG_BTN_RIGHT;
-            if (ks[SDL_SCANCODE_X]) kb_held |= GSG_BTN_A;
-            if (ks[SDL_SCANCODE_Z]) kb_held |= GSG_BTN_B;
-            if (ks[SDL_SCANCODE_RETURN]) kb_held |= GSG_BTN_START;
-            if (ks[SDL_SCANCODE_ESCAPE]) running = false;
-        }
-        if (SDL_GetTicks() - last_scan > 2000) { scan_devices(); last_scan = SDL_GetTicks(); }
-        poll_devices(&raw);
-        if (g_volume_delta) {
-            char cmd[96];
-            snprintf(cmd, sizeof cmd, "amixer -q sset Master %d%%%c >/dev/null 2>&1 &", 10 * abs(g_volume_delta),
-                     g_volume_delta > 0 ? '+' : '-');
-            if (system(cmd) != 0) {}
-            g_volume_delta = 0;
-        }
-        raw_input fr = raw;
-        fr.held |= kb_held;
-        gsg_input in = build_input(&fr, &prev, g_frame);
-        raw.dx = raw.dy = 0;
-        memcpy(g_raw_out, g_raw, (size_t)g_nraw * sizeof g_raw[0]);
-        g_nraw_out = g_nraw;
-        g_nraw = 0;
-        if (g_raw_dropped) {
-            fprintf(stderr, "gsgrun: raw event log full, dropped %d events\n", g_raw_dropped);
-            g_raw_dropped = 0;
-        }
-
-        /* Hold HOME one second to exit; a tap still reaches the cart. */
-        if (in.held & GSG_BTN_HOME) {
-            if (!home_down_at) home_down_at = SDL_GetTicks();
-            else if (SDL_GetTicks() - home_down_at > 1000) running = false;
-        } else home_down_at = 0;
-
-        uint64_t f0 = SDL_GetPerformanceCounter();
-        cart->frame(&host, state, &in);
-        g_frame++;
-        uint64_t f1 = SDL_GetPerformanceCounter();
-        SDL_UpdateTexture(tex, NULL, fb, GSG_SCREEN_W * 2);
-        SDL_RenderClear(ren);
-        SDL_RenderCopy(ren, tex, NULL, NULL);
-        uint64_t f2 = SDL_GetPerformanceCounter();
-        SDL_RenderPresent(ren);
-        if (perf_log) {
-            /* Same numbers gsgsim estimates: cart frame, upload, shown frame rate. */
-            static uint64_t win_start;
-            static double cart_sum, cart_peak, up_sum;
-            static int frames, late;
-            double cart_us = perf_us(f1 - f0), up_us = perf_us(f2 - f1);
-            if (!win_start) win_start = f0;
-            cart_sum += cart_us;
-            up_sum += up_us;
-            if (cart_us > cart_peak) cart_peak = cart_us;
-            if (cart_us + up_us > 1e6 / GSG_FPS) late++;
-            frames++;
-            uint64_t now_c = SDL_GetPerformanceCounter();
-            if (now_c - win_start >= freq) {
-                fprintf(stderr, "gsgrun perf: %.1f fps, cart avg %.2f ms peak %.2f ms, upload avg %.2f ms, %d frame(s) over %.1f ms\n",
-                        frames * (double)freq / (double)(now_c - win_start), cart_sum / frames / 1000, cart_peak / 1000,
-                        up_sum / frames / 1000, late, 1000.0 / GSG_FPS);
-                win_start = now_c;
-                cart_sum = cart_peak = up_sum = 0;
-                frames = late = 0;
-            }
-        }
-
-        /* Pace to 60 Hz even without vsync. */
-        next += freq / GSG_FPS;
         uint64_t now = SDL_GetPerformanceCounter();
-        if (now < next) SDL_Delay((Uint32)((next - now) * 1000 / freq));
-        else if (now - next > freq / 4) next = now;
+        if (now < next_tick) {
+            uint64_t wait_ms = (next_tick - now) * 1000 / freq;
+            if (wait_ms > 1) SDL_Delay((Uint32)(wait_ms - 1));
+            continue;
+        }
+        int due = (int)((now - next_tick) / period) + 1;
+        if (due > 4) {   /* far behind (stall, debugger): drop time, keep sim whole */
+            st.dropped += due - 4;
+            next_tick += (uint64_t)(due - 4) * period;
+            due = 4;
+        }
+        if (due > 1) st.missed += due - 1;
+        for (int k = 0; k < due && running; k++) {
+            uint32_t kb_held = 0;
+            if (!has_role(ROLE_KEYS)) {   /* desktop fallback */
+                const Uint8 *ks = SDL_GetKeyboardState(NULL);
+                if (ks[SDL_SCANCODE_UP]) kb_held |= GSG_BTN_UP;
+                if (ks[SDL_SCANCODE_DOWN]) kb_held |= GSG_BTN_DOWN;
+                if (ks[SDL_SCANCODE_LEFT]) kb_held |= GSG_BTN_LEFT;
+                if (ks[SDL_SCANCODE_RIGHT]) kb_held |= GSG_BTN_RIGHT;
+                if (ks[SDL_SCANCODE_X]) kb_held |= GSG_BTN_A;
+                if (ks[SDL_SCANCODE_Z]) kb_held |= GSG_BTN_B;
+                if (ks[SDL_SCANCODE_RETURN]) kb_held |= GSG_BTN_START;
+                if (ks[SDL_SCANCODE_ESCAPE]) running = false;
+            }
+            if (SDL_GetTicks() - last_scan > 2000) { scan_devices(); last_scan = SDL_GetTicks(); }
+            poll_devices(&raw);
+            if (g_volume_delta) {
+                char cmd[96];
+                snprintf(cmd, sizeof cmd, "amixer -q sset Master %d%%%c >/dev/null 2>&1 &", 10 * abs(g_volume_delta),
+                         g_volume_delta > 0 ? '+' : '-');
+                if (system(cmd) != 0) {}
+                g_volume_delta = 0;
+            }
+            raw_input fr = raw;
+            fr.held |= kb_held;
+            gsg_input in = build_input(&fr, &prev, g_frame);
+            if (k < due - 1) in.frame_flags |= GSG_FRAME_NO_PRESENT;
+            raw.dx = raw.dy = 0;
+            memcpy(g_raw_out, g_raw, (size_t)g_nraw * sizeof g_raw[0]);
+            g_nraw_out = g_nraw;
+            g_nraw = 0;
+            if (g_raw_dropped) {
+                fprintf(stderr, "gsgrun: raw event log full, dropped %d events\n", g_raw_dropped);
+                g_raw_dropped = 0;
+            }
+
+            /* Hold HOME one second to exit; a tap still reaches the cart. */
+            if (in.held & GSG_BTN_HOME) {
+                if (!home_down_at) home_down_at = SDL_GetTicks();
+                else if (SDL_GetTicks() - home_down_at > 1000) running = false;
+            } else home_down_at = 0;
+
+            uint64_t t0 = SDL_GetPerformanceCounter();
+            cart->frame(&host, state, &in);
+            stat_add(st.cart, &st.n_cart, (float)((SDL_GetPerformanceCounter() - t0) * 1000.0 / freq));
+            g_frame++;
+            st.ticks++;
+            next_tick += period;
+        }
+
+        if (g_view_dirty || !tex) {
+            if (tex) SDL_DestroyTexture(tex);
+            int s = GSG_SCREEN_W / g_view_w < GSG_SCREEN_H / g_view_h ? GSG_SCREEN_W / g_view_w : GSG_SCREEN_H / g_view_h;
+            if (s >= 1) {   /* whole multiple: crisp pixels, centred */
+                SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+                view_dst.w = g_view_w * s;
+                view_dst.h = g_view_h * s;
+            } else {
+                SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+                view_dst.w = GSG_SCREEN_W;
+                view_dst.h = GSG_SCREEN_H;
+            }
+            view_dst.x = (GSG_SCREEN_W - view_dst.w) / 2;
+            view_dst.y = (GSG_SCREEN_H - view_dst.h) / 2;
+            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, g_view_w, g_view_h);
+            if (!tex) { fprintf(stderr, "SDL_CreateTexture: %s\n", SDL_GetError()); break; }
+            fprintf(stderr, "gsgrun: view %dx%d shown at %dx%d\n", g_view_w, g_view_h, view_dst.w, view_dst.h);
+            g_view_dirty = false;
+        }
+        uint64_t t1 = SDL_GetPerformanceCounter();
+        SDL_UpdateTexture(tex, NULL, fb, GSG_SCREEN_W * 2);
+        uint64_t t2 = SDL_GetPerformanceCounter();
+        SDL_RenderClear(ren);
+        SDL_RenderCopy(ren, tex, NULL, &view_dst);
+        SDL_RenderPresent(ren);
+        uint64_t t3 = SDL_GetPerformanceCounter();
+        stat_add(st.up, &st.n_up, (float)((t2 - t1) * 1000.0 / freq));
+        stat_add(st.pres, &st.n_pres, (float)((t3 - t2) * 1000.0 / freq));
+        stat_add(st.loop, &st.n_loop, (float)((t3 - loop_start) * 1000.0 / freq));
+        loop_start = t3;
+        st.presents++;
+        if (t3 - st.last >= freq) stats_flush(&st, t3, freq);
     }
+    if (st.f) fclose(st.f);
     if (cart->shutdown) cart->shutdown(&host, state);
     for (int i = 0; i < GSG_LED_COUNT; i++) cb_led(i, 0);
     if (g_audio) SDL_CloseAudioDevice(g_audio);
-    SDL_DestroyTexture(tex);
+    if (tex) SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     SDL_Quit();

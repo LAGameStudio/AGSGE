@@ -43,16 +43,16 @@ std::vector<PerfProfile> builtin_perf_profiles()
     go.id = "go";
     go.label = "GameStation Go";
     go.source = "estimate";
-    go.note = "Cortex-A7 1.0 GHz, unmeasured";
+    go.note = "CPU est. A7 1.0 GHz; upload measured";
     go.bench_us = 8090;
-    go.present_us = 2300;
+    go.upload_us = 34000;
     PerfProfile worst;
     worst.id = "worst";
     worst.label = "Go, worst case";
     worst.source = "estimate";
-    worst.note = "Cortex-A7 600 MHz, unmeasured";
+    worst.note = "CPU est. A7 600 MHz; upload measured";
     worst.bench_us = 16170;
-    worst.present_us = 4000;
+    worst.upload_us = 34000;
     return {go, worst};
 }
 
@@ -110,6 +110,7 @@ bool load_perf_profiles(const std::string &path, std::vector<PerfProfile> &out, 
         else if (key == "note") p.note = val;
         else if (key == "bench_version") version_ok.back() = (int)num == GSG_PERFBENCH_VERSION;
         else if (key == "bench_us") p.bench_us = num;
+        else if (key == "upload_us") p.upload_us = num;
         else if (key == "present_us") p.present_us = num;
         else if (key == "refresh_hz") p.refresh_hz = num;
         else if (key == "vsync") p.vsync = num != 0;
@@ -125,7 +126,7 @@ bool load_perf_profiles(const std::string &path, std::vector<PerfProfile> &out, 
             snprintf(w, sizeof w, "[%s] skipped: bench_version is not %d (re-run gsgrun --bench)", p.id.c_str(),
                      GSG_PERFBENCH_VERSION);
             warnings.push_back(w);
-        } else if (p.bench_us <= 0 || p.refresh_hz < 1 || p.present_us < 0) {
+        } else if (p.bench_us <= 0 || p.refresh_hz < 1 || p.present_us < 0 || p.upload_us < 0) {
             snprintf(w, sizeof w, "[%s] skipped: needs bench_us > 0 and refresh_hz >= 1", p.id.c_str());
             warnings.push_back(w);
         } else out.push_back(p);
@@ -226,58 +227,90 @@ double Throttle::scale() const
     return p && host_bench_us_ > 0 ? p->bench_us / host_bench_us_ : 0;
 }
 
-double Throttle::budget_us(double nominal_hz) const
+void Throttle::restart(double now_us)
 {
-    const PerfProfile *p = active();
-    double hz = p ? std::min(p->refresh_hz, nominal_hz) : nominal_hz;
-    return 1e6 / std::max(1.0, hz);
+    origin_ = dev_t_ = next_tick_ = now_us;
+    win_start_ = now_us;
 }
 
-double Throttle::frame(double host_us, double nominal_hz)
+double Throttle::busy_until() const
+{
+    return std::max(dev_t_, next_tick_);
+}
+
+int Throttle::begin_pass(double now_us, double nominal_hz)
+{
+    period_us_ = 1e6 / std::max(1.0, nominal_hz);
+    // The desktop itself fell far behind the device clock (debugger stop, slow host):
+    // drop that time rather than replay it, as gsgrun drops time after a stall.
+    if (now_us - busy_until() > 250000) { dev_t_ = now_us; next_tick_ = now_us; }
+    dev_t_ = std::max(dev_t_, next_tick_);
+    // gsgrun: due = ticks whose time has come; more than 4 are dropped.
+    int due = (int)((dev_t_ - next_tick_) / period_us_) + 1;
+    if (due > 4) {
+        win_dropped_ += due - 4;
+        total_dropped_ += (uint64_t)(due - 4);
+        next_tick_ += (due - 4) * period_us_;
+        due = 4;
+    }
+    return due;
+}
+
+void Throttle::tick(double host_us)
+{
+    double dev = host_us * scale();
+    dev_t_ += dev;
+    next_tick_ += period_us_;
+    win_tick_sum_ += dev;
+    win_tick_peak_ = std::max(win_tick_peak_, dev);
+    win_ticks_++;
+    total_ticks_++;
+    total_tick_sum_ += dev;
+    total_tick_peak_ = std::max(total_tick_peak_, dev);
+}
+
+double Throttle::end_pass(double view_fraction)
 {
     const PerfProfile *p = active();
-    if (!p || host_bench_us_ <= 0) { last_device_us_ = 0; return 1; }
-    double dev = host_us * scale() + p->present_us;
-    last_device_us_ = dev;
-
-    // The device shows a new frame on a refresh. With vsync, a frame that is not
-    // ready by its refresh waits for the next one; without, it shows when done.
-    double refresh_us = 1e6 / p->refresh_hz, nominal_us = 1e6 / std::max(1.0, nominal_hz);
-    double slot_us = std::max(refresh_us, nominal_us);   // a cart never runs faster than its own rate
-    double shown_us = p->vsync ? std::ceil(dev / refresh_us - 1e-9) * refresh_us : dev;
-    shown_us = std::max(shown_us, slot_us);
-    double periods = shown_us / nominal_us;
-    bool slow = dev > slot_us;
-
-    win_sum_ += dev;
-    win_peak_ = std::max(win_peak_, dev);
-    win_periods_ += periods;
-    win_n_++;
-    win_slow_ += slow;
-    if (win_n_ >= (int)std::lround(nominal_hz / 2)) {
-        shown_avg_ = win_sum_ / win_n_;
-        shown_peak_ = win_peak_;
-        shown_slow_ = (int)std::lround(100.0 * win_slow_ / win_n_);
-        shown_fps_ = nominal_hz * win_n_ / win_periods_;
-        win_sum_ = win_peak_ = win_periods_ = 0;
-        win_n_ = win_slow_ = 0;
+    if (!p) return dev_t_;
+    double up = p->upload_us * std::max(0.0, std::min(1.0, view_fraction));
+    dev_t_ += up + p->present_us;
+    if (p->vsync) {   // SDL_RenderPresent returns at the next refresh
+        double refresh = 1e6 / p->refresh_hz;
+        dev_t_ = origin_ + std::ceil((dev_t_ - origin_) / refresh - 1e-9) * refresh;
     }
-    total_frames_++;
-    total_slow_ += slow;
-    total_sum_ += dev;
-    total_peak_ = std::max(total_peak_, dev);
-    return periods;
+    win_upload_ += up;
+    win_presents_++;
+    total_presents_++;
+    total_upload_sum_ += up;
+    if (dev_t_ - win_start_ >= 500000) roll_window();
+    return dev_t_;
+}
+
+void Throttle::roll_window()
+{
+    double secs = (dev_t_ - win_start_) / 1e6;
+    shown_sim_hz_ = (win_ticks_ + 0.0) / secs;
+    shown_fps_ = win_presents_ / secs;
+    shown_tick_avg_ = win_ticks_ ? win_tick_sum_ / win_ticks_ : 0;
+    shown_tick_peak_ = win_tick_peak_;
+    shown_upload_ = win_presents_ ? win_upload_ / win_presents_ : 0;
+    shown_dropped_ = win_dropped_;
+    win_start_ = dev_t_;
+    win_tick_sum_ = win_tick_peak_ = win_upload_ = 0;
+    win_ticks_ = win_presents_ = win_dropped_ = 0;
 }
 
 void Throttle::reset_stats()
 {
-    last_device_us_ = 0;
-    win_sum_ = win_peak_ = win_periods_ = 0;
-    win_n_ = win_slow_ = 0;
-    shown_avg_ = shown_peak_ = shown_fps_ = 0;
-    shown_slow_ = 0;
-    total_frames_ = total_slow_ = 0;
-    total_sum_ = total_peak_ = 0;
+    win_start_ = dev_t_;
+    win_tick_sum_ = win_tick_peak_ = win_upload_ = 0;
+    win_ticks_ = win_presents_ = win_dropped_ = 0;
+    shown_sim_hz_ = shown_fps_ = shown_tick_avg_ = shown_tick_peak_ = shown_upload_ = 0;
+    shown_dropped_ = 0;
+    total_ticks_ = total_presents_ = total_dropped_ = 0;
+    total_tick_sum_ = total_tick_peak_ = total_upload_sum_ = 0;
+    origin_ = dev_t_;
 }
 
 }  // namespace gsg
