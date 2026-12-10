@@ -9,7 +9,8 @@
  * Contract in one paragraph:
  *   Host owns every byte of game state (cart->state_size). It calls
  *   init() once, then frame() at 60 Hz with a fresh gsg_input. Cart draws into
- *   host->fb (1024x600 RGB565) and pushes audio with host->audio_push().
+ *   host->fb (1024x600 RGB565, or a smaller view chosen with set_view()) and
+ *   pushes audio with host->audio_push().
  *   Because host owns state, it can hot-reload cart code, snapshot, rewind and
  *   replay input deterministically. Keep all mutable game data inside state:
  *   no globals, no heap pointers stored in state, no wall-clock reads that
@@ -111,8 +112,17 @@ typedef struct gsg_input {
     uint16_t aux_pressed;
     uint16_t aux_released;
     uint16_t paddle_flags;   /* gsg_paddle_flag bits (0 on older hosts)      */
-    uint16_t reserved[1];
+    uint16_t frame_flags;    /* gsg_frame_flag bits (0 on older hosts)       */
 } gsg_input;
+
+/* ---- Frame flags -----------------------------------------------------------
+ * GSG_FRAME_NO_PRESENT: host will not show this frame's picture, because it
+ * is catching up to keep simulation at 60 Hz. Cart should still advance game
+ * state and push this tick's audio, and may skip drawing to save time. Carts
+ * that ignore the flag stay correct; they just spend time on unseen pixels. */
+enum gsg_frame_flag {
+    GSG_FRAME_NO_PRESENT = 1u << 0
+};
 
 /* ---- Spinner and paddle --------------------------------------------------
  * GameStation Go's built-in "paddle" is an endless rotary spinner: it has no
@@ -193,7 +203,16 @@ typedef struct gsg_host {
      * Pointer stays valid until frame() returns. */
     int (*raw_events)(const gsg_raw_event **events);
     const char *(*raw_device_name)(int device);   /* e.g. "agpio-keys"; NULL if unknown */
-    void *host_reserved[6];
+
+    /* Optional smaller picture; NULL on hosts that predate it.
+     * set_view(w, h) asks host to show only top-left w x h pixels of fb
+     * (same pitch), scaled up by GPU to fit screen, at the largest whole
+     * multiple that fits, else aspect-preserving. Uploading fewer pixels is
+     * much cheaper on device. Call from init() or reload(); call with
+     * GSG_SCREEN_W, GSG_SCREEN_H to return to full screen. Returns 1 if host
+     * accepted the size, 0 if not (then keep drawing full screen). */
+    int (*set_view)(int w, int h);
+    void *host_reserved[5];
 } gsg_host;
 
 typedef struct gsg_cart {

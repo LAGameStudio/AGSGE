@@ -143,4 +143,9 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   add_test(NAME lights_go COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:lumen> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/lights_go.cmake)
+  # set_view: smaller picture scaled up by host, saved as device shows it.
+  gsg_add_cart(view_cart tests/view_cart.c)
+  add_test(NAME cart_view COMMAND ${CMAKE_COMMAND}
+           -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:view_cart> -DOUT=${_t}
+           -P ${CMAKE_SOURCE_DIR}/tests/view_check.cmake)
 endif()

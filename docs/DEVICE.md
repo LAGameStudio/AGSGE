@@ -75,6 +75,14 @@ gsgrun also opens input devices it does not recognise, reading them passively wi
 
 On the Go, brightness on `key_led13` also powers the built-in USB trackball. gsgrun keeps the light at a nonzero level while the cart runs and restores the previous brightness when it exits. A request to turn this light off dims it during gameplay.
 
+## Measure timing
+
+```
+GSG_STATS=/sdcard/bin/<cart>/stats.csv /sdcard/bin/<cart>/run-<cart>.sh
+```
+
+gsgrun writes one line per second: simulation and present rates, cart, upload, present and loop times (median and 95th percentile, ms), presents missed, ticks dropped after a stall, audio queue minimum and maximum (ms) and counts of audio starvation, trims, pads and overflows. A healthy run shows `sim_hz` near 60, `dropped_ticks` 0 and `audio_starve` 0 after the first second. On start, gsgrun also prints renderer name, vsync and texture formats to stderr; `(RGB565 converted by SDL)` means each upload is converted in software, which `set_view` keeps cheap. `GSG_VSYNC=0` turns vsync off for comparison.
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -84,4 +92,5 @@ On the Go, brightness on `key_led13` also powers the built-in USB trackball. gsg
 | Black screen, input works | Another process holds DRM; quit launcher first, or start from SSH after stopping it |
 | No spinner response | Use the generated launcher with the default key mode and check for `agpio-keys` and `rel0` in probe output |
 | No trackball response | Check for `XC Track Ball` in probe output and confirm the trackball ring lights up |
+| Choppy play, gaps in sound | Run with `GSG_STATS` (above); `cart_ms_p95` over 16 means cart draws too slowly; large `upload_ms` means cart should call `set_view` |
 | Picture on TV but not panel, or reverse | gsgrun uses SDL's default display; see HDMI notes in [jtek port docs](https://github.com/EnsignRutherford/JTEKWar-AGSG) |

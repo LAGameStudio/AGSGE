@@ -95,9 +95,21 @@ All functions clip, so drawing off screen is safe.
 
 Performance budget: device SoC is a low-power ARM core and the frame is 614,400 pixels. A full-screen clear plus a few hundred primitives fits easily; per-pixel effects across the whole screen every frame may not. Measure on device before relying on heavy effects.
 
+Uploading a full 1024×600 frame to the GPU costs about 34 ms on a Go, measured by a tester, which by itself rules out 60 frames per second. Carts that draw at a lower resolution should say so:
+
+```c
+if (host->set_view && host->set_view(480, 270)) { /* draw 480x270 into fb at host->pitch */ }
+```
+
+`set_view(w, h)` tells host to show only the top-left w×h pixels of `fb`, keeping the same `pitch`, scaled by GPU at the largest whole multiple that fits and centred (480×270 shows at 960×540). Host uploads only those pixels, about a fifth of a full frame for 480×270. Call it from `init` and `reload`. It returns 0 on a host that refuses the size; it is NULL on hosts that predate it, so draw full screen in either case. gsgsim shows and saves screenshots exactly as the device shows them.
+
+### Frame flags
+
+Simulation always runs at 60 ticks per second; host presents frames at display rate. When a tick runs late, host runs catch-up ticks with `in->frame_flags & GSG_FRAME_NO_PRESENT` set: that picture will not be shown. Advance game state and push audio as usual, and skip drawing to save time. Carts that ignore the flag stay correct. Never let the flag change game state, or replays recorded on different hardware will diverge.
+
 ## Audio
 
-Call `host->audio_push(samples, frames)` with interleaved stereo signed 16-bit samples at 48 kHz. Push about `GSG_AUDIO_FRAMES_PER_TICK` (800) frames per `frame()` call. Host drops audio if more than about a second queues up, and gsgsim applies its volume setting before playback.
+Call `host->audio_push(samples, frames)` with interleaved stereo signed 16-bit samples at 48 kHz. Push about `GSG_AUDIO_FRAMES_PER_TICK` (800) frames per `frame()` call, including catch-up ticks flagged `GSG_FRAME_NO_PRESENT`. gsgrun keeps a prefilled queue of about 4 ticks (67 ms) and corrects slow clock drift by trimming or repeating at most 2% of a push, so sound plays without gaps as long as simulation keeps 60 ticks per second. gsgsim applies its volume setting before playback.
 
 ## SmartGlow lights
 
