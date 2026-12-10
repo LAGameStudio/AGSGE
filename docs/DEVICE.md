@@ -67,6 +67,14 @@ Then configure gsgrun:
 
 Please send probe output back so AGSGE can ship verified defaults.
 
+## Measure speed
+
+```
+/sdcard/bin/lumen/run-lumen.sh --bench
+```
+
+prints the CPU model, clock, core count, RAM and display refresh, then a `[measured]` section to paste into `tools/gsg-perf.txt`, after which gsgsim paces carts at this Go's measured speed instead of an estimate. Compare a cart's `GSG_STATS` timings (below) with gsgsim's inspector for the same scene. See [GO-SPEED.md](GO-SPEED.md).
+
 ## How gsgrun reads input
 
 gsgrun reads buttons, keypad and spinner from `agpio-keys` through evdev. It accepts D-pad key codes and hat axes, and merges held inputs from each controller. It opens the built-in XC Track Ball exclusively and reads the wireless LiteStar trackball axes without taking over the receiver. It passes volume keys to `amixer` and rescans every two seconds for devices that appear after startup.
