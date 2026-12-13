@@ -15,6 +15,8 @@ Research date: 8 December 2026.
 | Display controller is a Rockchip VOP, so SoC is Rockchip | Inferred | [jtek] `sdlayer.cpp` comments on VOP scaling |
 | SoC is Rockchip RK3032 (dual Cortex-A7, Mali-400) | Reported, unconfirmed | [Tom's Hardware review][toms] speculates from GameStation Pro; [4096kb][rk3032] confirms RK3032 on a sibling My Arcade device |
 | RAM up to 512 MB DDR3 | Reported, unconfirmed | [toms] |
+| CPU clock 600 MHz to 1.0 GHz | Inferred, unconfirmed | Sibling RK3032 device's U-Boot sets the CPU PLL to 600 MHz [rk3032]; closest documented part, RK3036, runs dual Cortex-A7 up to 1.0 GHz with 16-bit DDR3-1066 ([Wikipedia][rkwiki]). gsgsim's Go Speed estimates span this range |
+| Display refresh 60 Hz | Assumed, unmeasured | gsgrun requests vsync and paces to 60 Hz; `gsgrun --bench` reads the real rate |
 | Kernel 4.4-series | Inferred | Sibling My Arcade RK3032 device boots Linux 4.4.194 [rk3032] |
 
 ## Display and audio
@@ -82,7 +84,7 @@ Reviewers ran Genesis, SNES, Lynx and Neo Geo Pocket Color ROMs from microSD, wh
 
 1. **Coin, thumb and trackball buttons**: run [Input Lab](INPUTLAB.md) and fill in [INPUTLAB-CHECKLIST.md](INPUTLAB-CHECKLIST.md); its raw event page names the device and code of anything gsgrun does not recognise. Launcher `--probe` output gives the same facts as text.
 2. **SmartGlow mapping**: `gsgrun --probe` lights each `/sys/class/leds` entry in turn; note which control glows, fill in `tools/gsg-leds.txt`, then confirm on Input Lab's lights page.
-3. **SoC and RAM**: `cat /proc/cpuinfo` and `free -m` over SSH would settle them.
+3. **SoC, CPU clock, RAM and display refresh**: `gsgrun --bench` prints all four and the speed numbers gsgsim's Go Speed throttle needs ([GO-SPEED.md](GO-SPEED.md)). Until then the throttle uses estimates.
 4. AtariAge forum threads on custom firmware likely hold more detail, but their bot protection blocked automated reading during research; read [main CFW thread][aa] by hand.
 
 [jtek]: https://github.com/EnsignRutherford/JTEKWar-AGSG
@@ -93,4 +95,5 @@ Reviewers ran Genesis, SNES, Lynx and Neo Geo Pocket Color ROMs from microSD, wh
 [lon]: https://blog.lon.tv/2025/10/14/my-arcade-atari-gamestation-go-review/
 [cfw]: https://sites.google.com/view/agsg-community-firmware/firmware
 [rk3032]: https://4096kb.pages.dev/posts/myarcadedoom
+[rkwiki]: https://en.wikipedia.org/wiki/List_of_Rockchip_products
 [aa]: https://forums.atariage.com/topic/385593-atari-gamestation-go-custom-firmware-product-enhancement/

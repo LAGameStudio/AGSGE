@@ -27,6 +27,8 @@ GameStation Go is not a custom console. Code from community ports shows an ARMv7
 
 A homebrew author needs the device's *contract* instead: its screen, controls, lights, file layout and timing. AGSGE reproduces that contract on a desktop. Code debugged there runs on device unchanged, because both hosts load the same cart through the same C interface.
 
+Speed is part of that contract. gsgsim does not emulate ARM, so it scales instead: it times a fixed workload on the desktop, compares it with the same workload's time on a Go, and replays gsgrun's main loop at that speed, upload and vsync included. A cart too heavy for the device stutters and slows in the simulator too ([docs/GO-SPEED.md](docs/GO-SPEED.md)).
+
 [docs/HARDWARE.md](docs/HARDWARE.md) lists every hardware fact with its source and a confidence level, including what remains unconfirmed.
 
 ## Features
@@ -35,6 +37,7 @@ A homebrew author needs the device's *contract* instead: its screen, controls, l
 |---|---|
 | **gsgsim** | Desktop simulator. Draws a GameStation Go-style body whose controls respond to keyboard, mouse and gamepad, and whose lights glow when a game turns them on. |
 | **Debugger** | Pause, single-frame step, slow motion, fast forward, 30 seconds of rewind, save states, input recording with deterministic replay, value watches, live memory view, log and timeline markers. |
+| **Go Speed** | Runs carts at GameStation Go speed, on by default: simulation rate, screen rate and dropped ticks follow the device. The inspector shows each tick's estimated device time against its 16.7 ms budget and the cost of uploading the picture; `gsgrun --bench` measures a real Go to replace the estimate. |
 | **Hot reload** | Rebuild a cart while gsgsim runs. New code swaps in and game state survives. |
 | **SDK** | `gsg.h`, a one-header C interface for carts, and `gfx.h`, a header-only RGB565 drawing library with blending, glow and bitmap text. |
 | **libretro host** | Runs the same kind of cores firmware uses, with device controls mapped in, so Atari 2600, 5200 and 7800 homebrew can be tested with paddle and keypad. |
@@ -84,9 +87,10 @@ Right-click anywhere in gsgsim (or press the Menu key) for its menu:
 | Export for Go... | Rebuild the loaded cart from its C source as a device cart for community firmware. Asks first: export to `gsg-data/go/<cart>/`, or choose a folder. |
 | Open export folder | Show that folder after a successful export. |
 | Input Mode | Submenu: pick the firmware key mode to simulate. Mode 12 (default) sends spinner and keypad; mode 25 sends the spinner as `REL_X` and silences the keypad; modes 18 and 21 keep the keypad and switch the spinner off. All four match hardware. Same as `--key-mode N`. |
+| Go Speed | Submenu: run at GameStation Go speed (default), at a worst-case Go speed, at a measured speed once `gsgrun --bench` has run on a Go, or Off for desktop speed. Same as `--throttle go\|worst\|measured\|off`. See [docs/GO-SPEED.md](docs/GO-SPEED.md). |
 | Reset | Same as F10. |
 
-A check mark marks the cart now running and the active input mode. While mouse capture drives the trackball, right-click is still B; press Esc to release the mouse first.
+A check mark marks the cart now running, the active input mode and the active speed. While mouse capture drives the trackball, right-click is still B; press Esc to release the mouse first.
 
 #### Export for Go
 
@@ -141,7 +145,7 @@ Every control on the skin also responds to a click, so a laptop without a numpad
 
 ![Inspector panel beside device skin](docs/img/gsgsim-inspector.png)
 
-Inspector panel shows frame timing, every input bit, light levels, watched values and a hex view of memory in which recently changed bytes glow amber. For a cart, that memory is game state. For a libretro core, it is console RAM, so an Atari 2600's full 128 bytes fit on screen at once.
+Inspector panel shows frame timing, the simulation and screen rates a GameStation Go would reach, every input bit, light levels, watched values and a hex view of memory in which recently changed bytes glow amber. For a cart, that memory is game state. For a libretro core, it is console RAM, so an Atari 2600's full 128 bytes fit on screen at once.
 
 A recording stores one snapshot plus each frame's input. Carts keep all mutable data in memory the host owns, so replaying a recording reproduces a bug frame for frame on any machine.
 
@@ -220,6 +224,7 @@ Screen and performance budget:
 
 - Screen is 1024×600 RGB565. Keep text at scale 2 or larger (16 pixels tall) for a 7-inch panel, and keep important HUD elements 16 pixels from each edge.
 - Device CPU is a low-power ARM core. A full-screen clear plus a few hundred sprites or glows fits easily; effects that touch every pixel every frame may not.
+- gsgsim runs at Go speed by default, so a game that stutters there will stutter on hardware. Uploading a full 1024×600 picture costs about 34 ms on a Go; draw at a lower resolution with `set_view` to keep the screen at 60 fps ([docs/GO-SPEED.md](docs/GO-SPEED.md)).
 - Audio is 48 kHz stereo; push 800 sample frames per `frame()` call.
 
 ### 6. Debug your game
@@ -231,6 +236,7 @@ Screen and performance budget:
 | "It only happens sometimes." | Press F7 to record while you play, and F7 again after the bug. F8 replays that exact session any number of times. |
 | "Stop when this condition hits." | Call `host->breakpoint("reason")` in code; gsgsim pauses after that frame. |
 | "I need a real debugger." | Attach Visual Studio, gdb or lldb to gsgsim and set breakpoints in your cart source. |
+| "Will it run at full speed on a Go?" | Leave Go Speed on and watch the inspector's budget bar; switch to **Go, worst case** for headroom. `--headless` runs print the simulation and screen rates a Go would reach. Full-screen carts should call `set_view`. |
 | "Did my change break something?" | Run gsgsim with `--headless` and scripted `--input`, then compare screenshots or printed watches in CI. See [docs/SDK.md](docs/SDK.md#automation). |
 
 ### 7. Learn from the examples
@@ -284,9 +290,10 @@ Version 0.1.0.
 | Visual Studio and Clang builds | Expected to work, not yet tried |
 | Device binaries | Lumen runs on GameStation Go with community firmware |
 | Device controls | Built-in trackball, spinner, keypad and D-pad supported. Launchers select firmware key mode 12, which sends spinner and keypad together. Coin and remaining light mappings can be probed with the cart launcher's `--probe` option or Input Lab. |
+| Device speed | Go Speed throttle uses estimates (Cortex-A7 at 1.0 GHz, and 600 MHz for worst case). Needs one `gsgrun --bench` run on a real Go to become a measurement. |
 | Input Lab on hardware | Run on a real GameStation Go by JD Video Game Productions; key-mode sweep results in [docs/INPUT-MODES.md](docs/INPUT-MODES.md) |
 
-Reports from real hardware are the most valuable contribution right now. Please open an issue with `gsgrun --probe` output.
+Reports from real hardware are the most valuable contribution right now. Please open an issue with `gsgrun --probe` and `gsgrun --bench` output.
 
 ## Repository layout
 
@@ -294,13 +301,13 @@ Reports from real hardware are the most valuable contribution right now. Please 
 include/gsg/      gsg.h (cart interface), gfx.h (drawing), font8x8.inc
 src/sim/          gsgsim: cart and libretro machines, device skin, debugger, menu, Export for Go
 src/device/       gsgrun for ARMv7 Linux
-src/common/       shared platform helpers
+src/common/       shared platform helpers, LED map, perfbench workload
 examples/         hello (feature tour), lumen (demo game), inputlab (controller diagnostic)
 templates/        starter project for your own game
-tests/            libretro test core, replay determinism, Lumen aim and Input Lab checks
-tools/            build-device.sh, make-sysroot.sh, gsg-leds.txt
+tests/            libretro test core, replay determinism, Lumen aim, Input Lab and Go Speed checks
+tools/            build-device.sh, make-sysroot.sh, gsg-leds.txt, gsg-perf.txt
 cmake/            AGSGECart.cmake (gsg_add_cart, source maps), MinGW-w64 cross toolchain
-docs/             HARDWARE.md, SDK.md, DEVICE.md, INPUT-MODES.md, INPUTLAB.md, INPUTLAB-CHECKLIST.md
+docs/             HARDWARE.md, SDK.md, DEVICE.md, GO-SPEED.md, INPUT-MODES.md, INPUTLAB.md, INPUTLAB-CHECKLIST.md
 ```
 
 ## Credits
