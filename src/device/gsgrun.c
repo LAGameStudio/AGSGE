@@ -552,6 +552,12 @@ static int cb_set_view(int w, int h)
     return 1;
 }
 
+/* ---- exit control ----------------------------------------------------------- */
+static bool g_quit_requested = false;
+static bool g_home_quit = true;
+static void cb_request_quit(void) { g_quit_requested = true; }
+static void cb_set_home_quit(int enabled) { g_home_quit = enabled != 0; }
+
 /* ---- timing stats (GSG_STATS=path.csv) ------------------------------------- */
 #define STAT_MAX 256
 typedef struct {
@@ -850,7 +856,7 @@ static void usage(void)
             "usage: gsgrun [--data DIR] [--leds FILE] [--window] <cart.so>\n"
             "       gsgrun --probe [SECONDS]   list input devices and LEDs, print live events\n"
             "       gsgrun --bench [--window]  measure this device's speed for gsgsim (gsg-perf.txt)\n"
-            "Hold HOME for one second to exit.\n"
+            "Hold HOME for one second to exit (unless the cart takes HOME over).\n"
             "env: GSG_PADDLE_DEVICE (name or /dev path), GSG_PADDLE_AXIS (ABS code), GSG_COIN_CODE (key code)\n"
             "     GSG_STATS=file.csv (per-second timing), GSG_VSYNC=0 (no vsync)\n");
 }
@@ -949,6 +955,8 @@ int main(int argc, char **argv)
     host.raw_events = cb_raw_events;
     host.raw_device_name = cb_raw_device_name;
     host.set_view = cb_set_view;
+    host.request_quit = cb_request_quit;
+    host.set_home_quit = cb_set_home_quit;
 
     scan_devices();
     if (!has_role(ROLE_KEYS)) fprintf(stderr, "gsgrun: no controller found; using SDL keyboard fallback\n");
@@ -1036,8 +1044,9 @@ int main(int argc, char **argv)
                 g_raw_dropped = 0;
             }
 
-            /* Hold HOME one second to exit; a tap still reaches the cart. */
-            if (in.held & GSG_BTN_HOME) {
+            /* Hold HOME one second to exit; a tap still reaches the cart.
+             * A cart may turn this off with set_home_quit(0). */
+            if (g_home_quit && (in.held & GSG_BTN_HOME)) {
                 if (!home_down_at) home_down_at = SDL_GetTicks();
                 else if (SDL_GetTicks() - home_down_at > 1000) running = false;
             } else home_down_at = 0;
@@ -1048,6 +1057,10 @@ int main(int argc, char **argv)
             g_frame++;
             st.ticks++;
             next_tick += period;
+            if (g_quit_requested) {
+                fprintf(stderr, "gsgrun: cart asked to quit\n");
+                running = false;
+            }
         }
 
         if (g_view_dirty || !tex) {

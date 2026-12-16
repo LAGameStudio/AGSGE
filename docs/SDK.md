@@ -50,7 +50,7 @@ Buttons: `GSG_BTN_UP`, `DOWN`, `LEFT`, `RIGHT`, `A`, `B`, `X`, `Y`, `L1`, `R1`, 
 
 `aux_held`, `aux_pressed` and `aux_released` report thumb buttons, volume keys and trackball buttons; see [Diagnostic inputs](#diagnostic-inputs).
 
-gsgrun reserves a one-second hold on Home for exit. A tap still reaches the cart. On GameStation Go the built-in paddle is an endless spinner: read `paddle_delta` for movement, and treat `paddle` as an angle only if wrap-around suits the game. Each launcher sets the firmware key mode the game declares (`gsg:key-mode N` in its source, default 12) and restores the previous mode on exit; see [INPUT-MODES.md](INPUT-MODES.md). Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
+gsgrun reserves a one-second hold on Home for exit unless the cart takes Home over (see [Exit control](#exit-control)). A tap still reaches the cart. On GameStation Go the built-in paddle is an endless spinner: read `paddle_delta` for movement, and treat `paddle` as an angle only if wrap-around suits the game. Each launcher sets the firmware key mode the game declares (`gsg:key-mode N` in its source, default 12) and restores the previous mode on exit; see [INPUT-MODES.md](INPUT-MODES.md). Coin is still unconfirmed (see [HARDWARE.md](HARDWARE.md)).
 
 ## Diagnostic inputs
 
@@ -102,6 +102,18 @@ if (host->set_view && host->set_view(480, 270)) { /* draw 480x270 into fb at hos
 ```
 
 `set_view(w, h)` tells host to show only the top-left w×h pixels of `fb`, keeping the same `pitch`, scaled by GPU at the largest whole multiple that fits and centred (480×270 shows at 960×540). Host uploads only those pixels, about a fifth of a full frame for 480×270. Call it from `init` and `reload`. It returns 0 on a host that refuses the size; it is NULL on hosts that predate it, so draw full screen in either case. gsgsim shows and saves screenshots exactly as the device shows them.
+
+### Exit control
+
+A cart can end its own session, and can take Home over from host:
+
+```c
+if (host->set_home_quit) host->set_home_quit(0);   /* in init(): Home is ours now */
+...
+if (exit_confirmed && host->request_quit) host->request_quit();
+```
+
+`request_quit()` ends the session after the current `frame()` returns; `shutdown()` still runs. gsgrun goes back to the launcher and gsgsim closes. `set_home_quit(0)` turns off gsgrun's one-second hold-Home exit, so Home can open a confirm dialog or need a longer hold; `set_home_quit(1)` gives it back. A cart that turns it off must offer its own way out, such as an Exit option that calls `request_quit()`. Each cart starts with hold-Home exit on. Both pointers are NULL on hosts that predate them; then leave Home to host.
 
 ### Frame flags
 

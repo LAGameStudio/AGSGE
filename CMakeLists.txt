@@ -152,4 +152,9 @@ if(GSG_BUILD_TESTS AND GSG_BUILD_SIM AND GSG_BUILD_EXAMPLES)
   add_test(NAME cart_view COMMAND ${CMAKE_COMMAND}
            -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:view_cart> -DOUT=${_t}
            -P ${CMAKE_SOURCE_DIR}/tests/view_check.cmake)
+  # request_quit / set_home_quit: cart ends the session itself.
+  gsg_add_cart(quit_cart tests/quit_cart.c)
+  add_test(NAME cart_quit COMMAND ${CMAKE_COMMAND}
+           -DSIM=$<TARGET_FILE:gsgsim> -DCART=$<TARGET_FILE:quit_cart> -DOUT=${_t}
+           -P ${CMAKE_SOURCE_DIR}/tests/quit_check.cmake)
 endif()
