@@ -56,6 +56,8 @@ public:
         host_.raw_events = &CartMachine::cb_raw_events;
         host_.raw_device_name = &CartMachine::cb_raw_device_name;
         host_.set_view = &CartMachine::cb_set_view;
+        host_.request_quit = &CartMachine::cb_request_quit;
+        host_.set_home_quit = &CartMachine::cb_set_home_quit;
     }
 
     ~CartMachine() override
@@ -138,6 +140,8 @@ public:
         std::fill(state_.begin(), state_.end(), 0);
         watches_.clear();
         frame_count = 0;
+        quit_requested = false;
+        home_quit = true;
         cart_->init(&host_, state_.data());
     }
 
@@ -378,6 +382,19 @@ private:
         g_active->view_w_ = w;
         g_active->view_h_ = h;
         return 1;
+    }
+
+    static void cb_request_quit()
+    {
+        if (!g_active) return;
+        if (!g_active->quit_requested) global_log().add(g_active->frame_count, 3, "cart asked to quit");
+        g_active->quit_requested = true;
+    }
+    static void cb_set_home_quit(int enabled)
+    {
+        if (!g_active || g_active->home_quit == (enabled != 0)) return;
+        g_active->home_quit = enabled != 0;
+        global_log().add(g_active->frame_count, 0, enabled ? "cart gave HOME back to host" : "cart took over HOME");
     }
 
     std::string path_, data_dir_;

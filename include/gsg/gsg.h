@@ -212,7 +212,19 @@ typedef struct gsg_host {
      * GSG_SCREEN_W, GSG_SCREEN_H to return to full screen. Returns 1 if host
      * accepted the size, 0 if not (then keep drawing full screen). */
     int (*set_view)(int w, int h);
-    void *host_reserved[5];
+
+    /* Optional exit control; NULL on hosts that predate it.
+     * request_quit() asks host to end the session after current frame()
+     * returns: gsgrun exits back to the launcher, gsgsim closes. shutdown()
+     * still runs. Use it for an in-game "Exit" option.
+     * set_home_quit(0) turns off host's own hold-HOME-to-exit (gsgrun: one
+     * second) so a cart can give HOME its own meaning, such as a confirm
+     * dialog or a longer hold; set_home_quit(1) restores it. A cart that
+     * turns it off must offer its own way out. Hosts reset it to on for
+     * each cart that loads. */
+    void (*request_quit)(void);
+    void (*set_home_quit)(int enabled);
+    void *host_reserved[3];
 } gsg_host;
 
 typedef struct gsg_cart {

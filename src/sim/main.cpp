@@ -364,6 +364,7 @@ int run_headless(Options &o)
         audio.clear();
         m->drain_audio(audio);
         audio_samples += audio.size() / 2;
+        if (m->quit_requested) { printf("gsgsim: cart asked to quit at frame %llu\n", (unsigned long long)m->frame_count); o.headless = i + 1; }
     }
     printf("gsgsim: ran %ld frames of %s (%zu audio frames)\n", o.headless, m->title().c_str(), audio_samples);
     if (const PerfProfile *p = throttle.active()) {
@@ -1698,6 +1699,7 @@ int App::run()
         screen_held_ = throttle_running_;   // until the next present, the device screen keeps this picture
         if (!vsync_) SDL_Delay(1);
         if (opt_.exit_after >= 0 && (long)m_->frame_count >= opt_.exit_after) running_ = false;
+        if (m_->quit_requested) running_ = false;   // host->request_quit(), as gsgrun exits
     }
     if (!opt_.ui_shot.empty()) {
         render(false);

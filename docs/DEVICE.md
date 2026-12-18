@@ -39,7 +39,7 @@ gsg-leds.txt    SmartGlow mapping (edit after probing)
 
 Start it over SSH with `/sdcard/bin/lumen/run-lumen.sh`, or hook `run-lumen.sh` into whichever launcher your custom firmware uses. Community launchers start native apps from `start_local_sd.sh` or a `.zip` placeholder under `/sdcard/Games/`; see [AGSG_CCF_FE](https://github.com/kefren68/AGSG_CCF_FE) and [Joystick Go Store](https://github.com/NYC0DEV/Joystick_Go_Store) for working patterns.
 
-Hold Home for one second to exit.
+Hold Home for one second to exit. A cart may take Home over with `set_home_quit(0)` and give its own way out ([SDK.md](SDK.md#exit-control)).
 
 The generated launch script selects the firmware key mode the cart declares (`gsg:key-mode N` in its source, default 12, which sends spinner and keypad together) and restores the previous mode when it exits. Set `GSG_KEY_MODE=keep` to use the launcher's current mode, or set it to a different mode number for a custom setup.
 

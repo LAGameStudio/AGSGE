@@ -95,6 +95,10 @@ public:
     // Set by host->breakpoint(); cleared by simulator.
     bool break_requested = false;
     std::string break_reason;
+    // Set by host->request_quit(); simulator closes after this frame.
+    bool quit_requested = false;
+    // host->set_home_quit(); gsgsim has no hold-HOME exit, so this is only shown.
+    bool home_quit = true;
 
     uint64_t frame_count = 0;
 };
