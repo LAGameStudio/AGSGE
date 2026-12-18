@@ -74,6 +74,8 @@ if(GSG_BUILD_SIM)
     target_link_libraries(gsgsim PRIVATE comdlg32 shell32 ole32 uuid)
     # Folder picker (IFileOpenDialog) needs Windows 7 API; older MinGW headers default lower.
     target_compile_definitions(gsgsim PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+    # windows.h min/max macros break std::min/std::max (throttle.cpp) under MSVC.
+    target_compile_definitions(gsgsim PRIVATE NOMINMAX)
   endif()
   target_compile_definitions(gsgsim PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
   if(NOT MSVC)
